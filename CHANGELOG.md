@@ -8,6 +8,12 @@
 > - **MENOR** — nueva funcionalidad añadida
 > - **PARCHE** — correcciones, ajustes menores o refactorizaciones
  
+### 5.28.4 — 2026-12-18 — fix(frontend): parch [0.0.1] actualizar dominio API en CSP de nginx
+
+- Autor del commit: Patrick Ortiz.
+- Usuario de GitHub que inició el versionamiento: @Patrick750.
+- Commit de origen: `0eb77c37524100c5936f1ccdca3013c21f5ae8c8`. Versión calculada automáticamente desde VERSION.
+
 ### 5.28.3 — 2026-12-18 — fix(frontend): parch [0.0.1] actualizar URL fallback de API en axios
 
 - Autor del commit: Patrick Ortiz.
