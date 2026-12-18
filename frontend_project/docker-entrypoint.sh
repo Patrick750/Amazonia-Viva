@@ -6,6 +6,14 @@ TEMPLATE_CONF="/etc/nginx/conf.d/default.conf.template"
 TARGET_CONF="/etc/nginx/conf.d/default.conf"
 CONFIG_JS="/usr/share/nginx/html/config.js"
 
+# Si VITE_API_URL no está definida en .env, deducirla del primer dominio real en ALLOWED_HOSTS
+if [ -z "$API_URL" ] && [ -n "${ALLOWED_HOSTS:-}" ]; then
+    API_HOST=$(printf '%s' "$ALLOWED_HOSTS" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -vE '^(localhost|127\.0\.0\.1|\*|\.|$)' | head -n 1 || true)
+    if [ -n "$API_HOST" ]; then
+        API_URL="https://${API_HOST}/"
+    fi
+fi
+
 if [ -n "$API_URL" ]; then
     case "$API_URL" in
         */) ;;
