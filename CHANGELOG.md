@@ -8,6 +8,12 @@
 > - **MENOR** — nueva funcionalidad añadida
 > - **PARCHE** — correcciones, ajustes menores o refactorizaciones
  
+### 5.28.5 — 2026-12-18 — fix(frontend): parch [0.0.1] alinear dominio API en axios con nginx
+
+- Autor del commit: Patrick Ortiz.
+- Usuario de GitHub que inició el versionamiento: @Patrick750.
+- Commit de origen: `0fb83d36c7d4a071b4d19ffe3044426053ea1a0c`. Versión calculada automáticamente desde VERSION.
+
 ### 5.28.4 — 2026-12-18 — fix(frontend): parch [0.0.1] actualizar dominio API en CSP de nginx
 
 - Autor del commit: Patrick Ortiz.
