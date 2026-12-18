@@ -8,6 +8,12 @@
 > - **MENOR** — nueva funcionalidad añadida
 > - **PARCHE** — correcciones, ajustes menores o refactorizaciones
  
+### 5.28.3 — 2026-12-18 — fix(frontend): parch [0.0.1] actualizar URL fallback de API en axios
+
+- Autor del commit: Patrick Ortiz.
+- Usuario de GitHub que inició el versionamiento: @Patrick750.
+- Commit de origen: `830a5cf46024efa47545b41332e3138425029686`. Versión calculada automáticamente desde VERSION.
+
 ### 5.28.2 — 2026-12-18 — fix(frontend): parch [0.0.1] deducir VITE_API_URL desde ALLOWED_HOSTS
 
 - Autor del commit: Patrick Ortiz.
