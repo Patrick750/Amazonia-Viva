@@ -8,6 +8,12 @@
 > - **MENOR** — nueva funcionalidad añadida
 > - **PARCHE** — correcciones, ajustes menores o refactorizaciones
  
+### 5.28.2 — 2026-12-18 — fix(frontend): parch [0.0.1] deducir VITE_API_URL desde ALLOWED_HOSTS
+
+- Autor del commit: Patrick Ortiz.
+- Usuario de GitHub que inició el versionamiento: @Patrick750.
+- Commit de origen: `ca16db7474e9d168ab39eb21251ae1520eac88d5`. Versión calculada automáticamente desde VERSION.
+
 ### 5.28.1 — 2026-11-04 — chore(repo): parch [0.0.1] fusionar main en la rama MEJ-003 y resolver conflictos
 
 - Autor del commit: AI Bot.
