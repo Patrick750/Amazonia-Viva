@@ -8,6 +8,12 @@
 > - **MENOR** — nueva funcionalidad añadida
 > - **PARCHE** — correcciones, ajustes menores o refactorizaciones
  
+### 5.28.6 — 2026-12-18 — chore(config): parch [0.0.1] reemplazar api.adsoproject.dev por apiamazonia.workingdevs.tech
+
+- Autor del commit: Patrick Ortiz.
+- Usuario de GitHub que inició el versionamiento: @Patrick750.
+- Commit de origen: `408629c5b3a18eee24dc2d508bc23910c7364073`. Versión calculada automáticamente desde VERSION.
+
 ### 5.28.5 — 2026-12-18 — fix(frontend): parch [0.0.1] alinear dominio API en axios con nginx
 
 - Autor del commit: Patrick Ortiz.

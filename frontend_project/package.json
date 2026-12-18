@@ -1,6 +1,6 @@
 {
   "name": "frontend_project",
-  "version": "5.28.5",
+  "version": "5.28.6",
   "private": true,
   "type": "module",
   "scripts": {
