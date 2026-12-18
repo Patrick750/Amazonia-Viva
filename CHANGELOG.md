@@ -8,6 +8,12 @@
 > - **MENOR** — nueva funcionalidad añadida
 > - **PARCHE** — correcciones, ajustes menores o refactorizaciones
  
+### 5.28.7 — 2026-12-18 — fix(config): parch [0.0.1] unificar dominio API a apiamazoniaviva.workingdevs.tech
+
+- Autor del commit: Patrick Ortiz.
+- Usuario de GitHub que inició el versionamiento: @Patrick750.
+- Commit de origen: `7e1a01e1f360ced2627144980d92a5bec401688e`. Versión calculada automáticamente desde VERSION.
+
 ### 5.28.6 — 2026-12-18 — chore(config): parch [0.0.1] reemplazar api.adsoproject.dev por apiamazonia.workingdevs.tech
 
 - Autor del commit: Patrick Ortiz.
