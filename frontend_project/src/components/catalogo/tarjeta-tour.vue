@@ -88,9 +88,12 @@ const alertaCupos = (cupos) => cupos !== null && cupos !== undefined && cupos <=
           <span class="font-medium text-gray-500 hover:text-emerald-700 transition-colors truncate">{{ tour.nombre_agencia }}</span>
         </router-link>
         
-        <span v-if="tour.proveedor_validado" class="shrink-0 flex items-center gap-1 text-[9px] uppercase font-bold tracking-wider text-emerald-600 bg-emerald-50 border border-emerald-100 px-2 py-0.5 rounded-full" title="Toda la documentación legal de esta agencia está verificada.">
+        <span v-if="tour.proveedor_validado === true" class="shrink-0 flex items-center gap-1 text-[9px] uppercase font-bold tracking-wider text-emerald-600 bg-emerald-50 border border-emerald-100 px-2 py-0.5 rounded-full" title="Documentación legal verificada por la administración de Amazonia Viva.">
           <svg class="w-3 h-3" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
-          Verificación legal
+          Verificado por administración
+        </span>
+        <span v-else-if="tour.documentacion_registrada" class="shrink-0 flex items-center gap-1 text-[9px] uppercase font-bold tracking-wider text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full" title="El operador registró NIT/RNT/RUT en la plataforma (pendiente de revisión administrativa).">
+          Doc. registrada
         </span>
         <span v-else class="shrink-0 flex items-center gap-1 text-[9px] uppercase font-bold tracking-wider text-rose-500 bg-rose-50 border border-rose-100 px-2 py-0.5 rounded-full" title="Esta agencia aún no adjunta su RNT o RUT oficial.">
           <svg class="w-3 h-3" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clip-rule="evenodd"/></svg>

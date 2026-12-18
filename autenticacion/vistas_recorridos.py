@@ -106,6 +106,7 @@ def reserva_habilitada(usuario_id, paquete_id):
     hoy = fecha_de_hoy()
     confirmados = Detalles_Venta.objects.filter(
         venta__usuario_id=usuario_id, venta__estado='Completado',
+        venta__estado_pago='Pagado',
         paquete=paquete_id, estado='Confirmado',
     ).values_list('venta_id', flat=True)
     return ReservaFecha.objects.filter(
@@ -286,7 +287,8 @@ class RecorridosHabilitadosTuristaView(APIView):
     def get(self, request):
         hoy = fecha_de_hoy()
         confirmados = Detalles_Venta.objects.filter(
-            venta__usuario_id=request.user.pk, venta__estado='Completado', estado='Confirmado',
+            venta__usuario_id=request.user.pk, venta__estado='Completado',
+            venta__estado_pago='Pagado', estado='Confirmado',
         ).values_list('venta_id', 'paquete')
         pares = set(confirmados)
         reservas = ReservaFecha.objects.filter(

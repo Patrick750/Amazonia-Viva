@@ -1,6 +1,7 @@
 from rest_framework import serializers
 from decimal import Decimal
 from .models import Productos, ProductoImagen, Proveedor, Detalles_Venta
+from .uploads import validar_archivo_imagen
 from django.db.models import Sum
 
 class ProductoImagenSerializer(serializers.ModelSerializer):
@@ -18,9 +19,10 @@ class ProductoImagenSerializer(serializers.ModelSerializer):
 class ProductoSerializer(serializers.ModelSerializer):
     imagen_producto = ProductoImagenSerializer(many=True, read_only=True)
     archivos_subidos = serializers.ListField(
-        child=serializers.FileField(), 
-        write_only=True, 
-        required=False
+        child=serializers.ImageField(validators=[validar_archivo_imagen]),
+        max_length=10,
+        write_only=True,
+        required=False,
     )
     imagenes_eliminar = serializers.ListField(
         child=serializers.IntegerField(),
@@ -50,12 +52,19 @@ class ProductoSerializer(serializers.ModelSerializer):
     num_calificaciones = serializers.SerializerMethodField()
 
     def get_ventas_totales(self, obj):
-        resultado = Detalles_Venta.objects.filter(producto=obj.id).aggregate(total=Sum('cantidad'))
+        resultado = (
+            Detalles_Venta.objects.filter(producto=obj.id, venta__estado_pago='Pagado')
+            .exclude(estado__in=['Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado', 'Devuelto'])
+            .aggregate(total=Sum('cantidad'))
+        )
         return resultado['total'] or 0
 
     def get_num_calificaciones(self, obj):
         from .models import ExperienciaCalificacion
-        return ExperienciaCalificacion.objects.filter(detalle_venta__producto=obj.id).count()
+        return ExperienciaCalificacion.objects.filter(
+            detalle_venta__producto=obj.id,
+            detalle_venta__venta__estado_pago='Pagado',
+        ).count()
 
     class Meta:
         model = Productos

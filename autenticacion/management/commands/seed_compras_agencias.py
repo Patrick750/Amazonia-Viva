@@ -65,8 +65,8 @@ class Command(BaseCommand):
                 
                 Detalles_Venta.objects.create(
                     venta=venta,
-                    paquete=0,
-                    producto=producto.id,
+                    paquete=None,
+                    producto=producto,
                     cantidad=cantidad,
                     precio_unitario=precio_u,
                     estado='Entregado'

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import clienteAxios from '@/api/axios'
 import AuthLayout from '@/components/auth/AuthLayout.vue'
 
@@ -15,6 +15,15 @@ const mostrarPassword = ref(false)
 const mostrarConfirmacion = ref(false)
 const errorGeneral = ref('')
 
+const registroPendienteVerificacion = ref(false)
+const emailRegistrado = ref('')
+const emailEnviado = ref(true)
+const reenviando = ref(false)
+const cooldownSegundos = ref(0)
+const mensajeReenvio = ref('')
+const errorReenvio = ref('')
+let cooldownTimer = null
+
 const formulario = ref({
   first_name: '',
   last_name: '',
@@ -29,6 +38,7 @@ const formulario = ref({
   numero_telefonico: '',
   nombre_empresa: '',
   group: '',
+  acepta_terminos: false,
 })
 
 const MensajeErrorContraseña = ref('')
@@ -36,6 +46,7 @@ const MensajeErrorTelefono = ref('')
 const MensejeErrorEmail = ref('')
 const MensejeErrorUsername = ref('')
 const MensajeErrorIdentidad = ref('')
+const MensajeErrorTerminos = ref('')
 
 const rolActual = computed(() => roles.find((rol) => rol.id === tabActiva.value))
 const nombreOrganizacion = computed({
@@ -48,12 +59,31 @@ const nombreOrganizacion = computed({
   },
 })
 
+const iniciarCooldown = () => {
+  if (cooldownTimer) clearInterval(cooldownTimer)
+  cooldownSegundos.value = 60
+  cooldownTimer = setInterval(() => {
+    if (cooldownSegundos.value <= 1) {
+      cooldownSegundos.value = 0
+      clearInterval(cooldownTimer)
+      cooldownTimer = null
+    } else {
+      cooldownSegundos.value -= 1
+    }
+  }, 1000)
+}
+
+onBeforeUnmount(() => {
+  if (cooldownTimer) clearInterval(cooldownTimer)
+})
+
 const limpiarErrores = () => {
   MensajeErrorContraseña.value = ''
   MensajeErrorTelefono.value = ''
   MensejeErrorEmail.value = ''
   MensejeErrorUsername.value = ''
   MensajeErrorIdentidad.value = ''
+  MensajeErrorTerminos.value = ''
   errorGeneral.value = ''
 }
 
@@ -84,8 +114,9 @@ const verificarIdentidad = async () => {
 const prepararDatos = (rol) => {
   const datos = {
     ...formulario.value,
-    email: formulario.value.email.trim(),
+    email: formulario.value.email.trim().toLowerCase(),
     numero_telefonico: formulario.value.numero_telefonico.replace(/\s/g, ''),
+    acepta_terminos: Boolean(formulario.value.acepta_terminos),
   }
 
   if (rol === 'turista') {
@@ -142,6 +173,11 @@ const validarDatos = async (rol, datos) => {
     }
   }
 
+  if (!formulario.value.acepta_terminos) {
+    MensajeErrorTerminos.value = 'Debes aceptar los Términos y Condiciones y la Política de Privacidad para continuar.'
+    valido = false
+  }
+
   if (!valido) return false
 
   const comprobaciones = [verificarEmail()]
@@ -173,6 +209,8 @@ const iniciarSesion = async () => {
 
   localStorage.setItem('token', response.data.access)
   localStorage.setItem('refresh_token', response.data.refresh)
+  const emailUsuario = (response.data.usuario?.email || formulario.value.email || '').trim().toLowerCase()
+  if (emailUsuario) localStorage.setItem('email', emailUsuario)
   localStorage.setItem('nombre', response.data.usuario.nombre)
   localStorage.setItem('apellido', response.data.usuario.apellido)
   localStorage.setItem('nombre_usuario', response.data.usuario.username)
@@ -184,6 +222,31 @@ const iniciarSesion = async () => {
 const enfocarPrimerError = async () => {
   await nextTick()
   document.querySelector('[aria-invalid="true"]')?.focus()
+}
+
+const reenviarCorreoVerificacion = async () => {
+  if (!emailRegistrado.value || reenviando.value || cooldownSegundos.value > 0) return
+
+  reenviando.value = true
+  mensajeReenvio.value = ''
+  errorReenvio.value = ''
+
+  try {
+    const { data } = await clienteAxios.post('api/auth/reenviar-verificacion/', {
+      email: emailRegistrado.value,
+    })
+    emailEnviado.value = true
+    mensajeReenvio.value = data.mensaje || 'Hemos enviado un nuevo enlace de verificación a tu correo.'
+    iniciarCooldown()
+  } catch (error) {
+    if (error.response?.status === 429) {
+      errorReenvio.value = 'Demasiados intentos. Espera un minuto antes de volver a intentarlo.'
+    } else {
+      errorReenvio.value = error.response?.data?.error || 'No fue posible reenviar el correo de verificación.'
+    }
+  } finally {
+    reenviando.value = false
+  }
 }
 
 const registrarCuenta = async () => {
@@ -207,13 +270,59 @@ const registrarCuenta = async () => {
       return
     }
 
+    if (respuesta.data.requiere_verificacion !== false) {
+      registroPendienteVerificacion.value = true
+      emailRegistrado.value = datos.email
+      emailEnviado.value = respuesta.data.email_enviado !== false
+      mensajeReenvio.value = ''
+      errorReenvio.value = ''
+      return
+    }
+
     await iniciarSesion()
     window.location.assign('/')
   } catch (error) {
-    errorGeneral.value = error.response?.data?.mensaje
-      || (error.response
-        ? 'No fue posible crear la cuenta. Revisa la información e inténtalo de nuevo.'
-        : 'No pudimos conectar con el servicio. Comprueba tu conexión e inténtalo de nuevo.')
+    if (error.response?.status === 429) {
+      errorGeneral.value = 'Demasiados intentos. Espera un minuto e inténtalo de nuevo.'
+    } else {
+      const data = error.response?.data
+      if (data?.acepta_terminos?.[0]) {
+        MensajeErrorTerminos.value = data.acepta_terminos[0]
+      }
+      if (data?.email?.[0]) {
+        MensejeErrorEmail.value = data.email[0]
+      }
+      if (data?.username?.[0] || data?.nombre_agencia?.[0] || data?.nombre_empresa?.[0]) {
+        MensejeErrorUsername.value =
+          data.username?.[0] ||
+          data.nombre_agencia?.[0] ||
+          data.nombre_empresa?.[0]
+      }
+      if (data?.numero_identidad?.[0]) {
+        MensajeErrorIdentidad.value = data.numero_identidad[0]
+      }
+      if (data?.numero_telefonico?.[0]) {
+        MensajeErrorTelefono.value = data.numero_telefonico[0]
+      }
+      if (data?.password?.[0]) {
+        MensajeErrorContraseña.value = data.password[0]
+      }
+      errorGeneral.value = data?.mensaje
+        || data?.error
+        || data?.detail
+        || data?.email?.[0]
+        || data?.username?.[0]
+        || data?.nombre_agencia?.[0]
+        || data?.nombre_empresa?.[0]
+        || data?.numero_identidad?.[0]
+        || data?.numero_telefonico?.[0]
+        || data?.password?.[0]
+        || data?.acepta_terminos?.[0]
+        || data?.non_field_errors?.[0]
+        || (error.response
+          ? 'No fue posible crear la cuenta. Revisa la información e inténtalo de nuevo.'
+          : 'No pudimos conectar con el servicio. Comprueba tu conexión e inténtalo de nuevo.')
+    }
   } finally {
     cargando.value = false
   }
@@ -222,202 +331,279 @@ const registrarCuenta = async () => {
 
 <template>
   <AuthLayout wide>
-    <header class="auth-heading">
-      <router-link to="/" class="back-link">
-        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6" /></svg>
-        Volver al inicio
-      </router-link>
-      <h1>Crea tu cuenta</h1>
-      <p>Selecciona cómo usarás Amazonia Viva y completa tus datos.</p>
-    </header>
+    <template v-if="registroPendienteVerificacion">
+      <header class="auth-heading">
+        <router-link to="/auth/login" class="back-link">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6" /></svg>
+          Ir a iniciar sesión
+        </router-link>
+        <h1>Revisa tu correo electrónico</h1>
+        <p>
+          Enviamos un enlace de verificación a <strong>{{ emailRegistrado }}</strong>.
+          Confirma tu correo para activar tu acceso a Amazonia Viva.
+        </p>
+      </header>
 
-    <fieldset class="role-selector">
-      <legend>¿Cómo quieres usar la plataforma?</legend>
-      <div class="role-selector__options">
-        <label v-for="rol in roles" :key="rol.id" :class="['role-option', { 'role-option--active': tabActiva === rol.id }]">
-          <input
-            type="radio"
-            name="tipo-cuenta"
-            :value="rol.id"
-            :checked="tabActiva === rol.id"
-            @change="seleccionarRol(rol.id)"
-          />
-          <span class="role-option__check" aria-hidden="true"></span>
-          <span>
-            <strong>{{ rol.nombre }}</strong>
-            <small>{{ rol.descripcion }}</small>
-          </span>
-        </label>
+      <div v-if="!emailEnviado" class="status-banner status-banner--warn" role="alert">
+        Tu cuenta fue creada, pero tuvimos un inconveniente al enviar el correo de verificación. Usa el botón de abajo para reintentar el envío.
       </div>
-    </fieldset>
 
-    <div v-if="errorGeneral" id="signup-error" class="form-alert" role="alert" aria-live="polite">
-      <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 7v6m0 4h.01" /></svg>
-      <span>{{ errorGeneral }}</span>
-    </div>
+      <div v-if="mensajeReenvio" class="status-banner status-banner--ok" role="status">
+        {{ mensajeReenvio }}
+      </div>
+      <div v-if="errorReenvio" class="form-alert" role="alert">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 7v6m0 4h.01" /></svg>
+        <span>{{ errorReenvio }}</span>
+      </div>
 
-    <form class="signup-form" @submit.prevent="registrarCuenta">
-      <section class="form-section" aria-labelledby="profile-section-title">
-        <div class="section-heading">
-          <div>
-            <h2 id="profile-section-title">Datos de {{ rolActual.nombre.toLowerCase() }}</h2>
-            <p>Los campos marcados con * son obligatorios.</p>
-          </div>
-        </div>
+      <div class="pending-actions">
+        <button
+          type="button"
+          class="secondary-action"
+          :disabled="reenviando || cooldownSegundos > 0"
+          @click="reenviarCorreoVerificacion"
+        >
+          {{ reenviando ? 'Enviando correo…' : (cooldownSegundos > 0 ? `Reenviar correo de verificación (${cooldownSegundos}s)` : 'Reenviar correo de verificación') }}
+        </button>
 
-        <div v-if="tabActiva === 'turista'" class="form-grid">
-          <div class="field-group">
-            <label for="first-name">Nombres *</label>
-            <input id="first-name" v-model="formulario.first_name" type="text" name="given-name" autocomplete="given-name" placeholder="Ej. Laura" required />
-          </div>
-          <div class="field-group">
-            <label for="last-name">Apellidos *</label>
-            <input id="last-name" v-model="formulario.last_name" type="text" name="family-name" autocomplete="family-name" placeholder="Ej. Gómez" required />
-          </div>
-          <div class="field-group">
-            <label for="birth-date">Fecha de nacimiento *</label>
-            <input id="birth-date" v-model="formulario.fecha_nacimiento" type="date" name="bday" autocomplete="bday" required />
-          </div>
-          <div class="field-group">
-            <label for="identity-number">Número de identidad *</label>
+        <router-link to="/auth/login" class="primary-action primary-action--link">
+          Ir a iniciar sesión
+        </router-link>
+      </div>
+    </template>
+
+    <template v-else>
+      <header class="auth-heading">
+        <router-link to="/" class="back-link">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6" /></svg>
+          Volver al inicio
+        </router-link>
+        <h1>Crea tu cuenta</h1>
+        <p>Selecciona cómo usarás Amazonia Viva y completa tus datos.</p>
+      </header>
+
+      <fieldset class="role-selector">
+        <legend>¿Cómo quieres usar la plataforma?</legend>
+        <div class="role-selector__options">
+          <label v-for="rol in roles" :key="rol.id" :class="['role-option', { 'role-option--active': tabActiva === rol.id }]">
             <input
-              id="identity-number"
-              v-model="formulario.numero_identidad"
-              type="text"
-              inputmode="numeric"
-              maxlength="10"
-              placeholder="10 dígitos"
-              :aria-invalid="Boolean(MensajeErrorIdentidad)"
-              :aria-describedby="MensajeErrorIdentidad ? 'identity-error' : 'identity-help'"
-              required
+              type="radio"
+              name="tipo-cuenta"
+              :value="rol.id"
+              :checked="tabActiva === rol.id"
+              @change="seleccionarRol(rol.id)"
             />
-            <small v-if="!MensajeErrorIdentidad" id="identity-help" class="field-help">Sin puntos ni espacios.</small>
-            <small v-else id="identity-error" class="field-error">{{ MensajeErrorIdentidad }}</small>
-          </div>
-          <div class="field-group form-grid__full">
-            <label for="tourist-phone">Teléfono <span>(opcional)</span></label>
-            <input id="tourist-phone" v-model="formulario.numero_telefonico" type="tel" name="tel" autocomplete="tel" inputmode="tel" placeholder="Ej. 300 123 4567" />
-          </div>
+            <span class="role-option__check" aria-hidden="true"></span>
+            <span>
+              <strong>{{ rol.nombre }}</strong>
+              <small>{{ rol.descripcion }}</small>
+            </span>
+          </label>
         </div>
+      </fieldset>
 
-        <div v-else class="form-grid">
-          <div class="field-group form-grid__full">
-            <label :for="tabActiva === 'agencia' ? 'agency-name' : 'company-name'">
-              {{ tabActiva === 'agencia' ? 'Nombre de la agencia' : 'Nombre de la empresa' }} *
-            </label>
-            <input
-              :id="tabActiva === 'agencia' ? 'agency-name' : 'company-name'"
-              v-model="nombreOrganizacion"
-              type="text"
-              name="organization"
-              autocomplete="organization"
-              :placeholder="tabActiva === 'agencia' ? 'Ej. Senderos del Amazonas' : 'Ej. Equipos Selva'"
-              :aria-invalid="Boolean(MensejeErrorUsername)"
-              :aria-describedby="MensejeErrorUsername ? 'organization-error' : undefined"
-              required
-            />
-            <small v-if="MensejeErrorUsername" id="organization-error" class="field-error">{{ MensejeErrorUsername }}</small>
-          </div>
-          <div class="field-group form-grid__full">
-            <label for="organization-phone">Teléfono *</label>
-            <input
-              id="organization-phone"
-              v-model="formulario.numero_telefonico"
-              type="tel"
-              name="tel"
-              autocomplete="tel"
-              inputmode="numeric"
-              placeholder="Ej. 300 123 4567"
-              :aria-invalid="Boolean(MensajeErrorTelefono)"
-              :aria-describedby="MensajeErrorTelefono ? 'phone-error' : 'phone-help'"
-              required
-            />
-            <small v-if="!MensajeErrorTelefono" id="phone-help" class="field-help">Número colombiano de 10 dígitos.</small>
-            <small v-else id="phone-error" class="field-error">{{ MensajeErrorTelefono }}</small>
-          </div>
-        </div>
-      </section>
+      <div v-if="errorGeneral" id="signup-error" class="form-alert" role="alert" aria-live="polite">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 7v6m0 4h.01" /></svg>
+        <span>{{ errorGeneral }}</span>
+      </div>
 
-      <section class="form-section" aria-labelledby="access-section-title">
-        <div class="section-heading">
-          <div>
-            <h2 id="access-section-title">Datos de acceso</h2>
-            <p>Usarás este correo y contraseña para ingresar.</p>
-          </div>
-        </div>
-
-        <div class="field-group">
-          <label for="signup-email">Correo electrónico *</label>
-          <input
-            id="signup-email"
-            v-model="formulario.email"
-            type="email"
-            name="email"
-            autocomplete="email"
-            inputmode="email"
-            placeholder="nombre@correo.com"
-            :aria-invalid="Boolean(MensejeErrorEmail)"
-            :aria-describedby="MensejeErrorEmail ? 'email-error' : undefined"
-            required
-          />
-          <small v-if="MensejeErrorEmail" id="email-error" class="field-error">{{ MensejeErrorEmail }}</small>
-        </div>
-
-        <div class="form-grid password-grid">
-          <div class="field-group">
-            <label for="signup-password">Contraseña *</label>
-            <div class="password-field">
-              <input
-                id="signup-password"
-                v-model="formulario.password"
-                :type="mostrarPassword ? 'text' : 'password'"
-                name="new-password"
-                autocomplete="new-password"
-                placeholder="Mínimo 8 caracteres"
-                :aria-invalid="Boolean(MensajeErrorContraseña)"
-                :aria-describedby="MensajeErrorContraseña ? 'password-error' : 'password-help'"
-                minlength="8"
-                required
-              />
-              <button type="button" class="password-toggle" :aria-label="mostrarPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'" :aria-pressed="mostrarPassword" @click="mostrarPassword = !mostrarPassword">
-                {{ mostrarPassword ? 'Ocultar' : 'Mostrar' }}
-              </button>
-            </div>
-            <small v-if="!MensajeErrorContraseña" id="password-help" class="field-help">Usa al menos 8 caracteres.</small>
-          </div>
-          <div class="field-group">
-            <label for="confirm-password">Confirma la contraseña *</label>
-            <div class="password-field">
-              <input
-                id="confirm-password"
-                v-model="formulario.confirmPassword"
-                :type="mostrarConfirmacion ? 'text' : 'password'"
-                name="confirm-password"
-                autocomplete="new-password"
-                placeholder="Repite la contraseña"
-                :aria-invalid="Boolean(MensajeErrorContraseña)"
-                :aria-describedby="MensajeErrorContraseña ? 'password-error' : undefined"
-                required
-              />
-              <button type="button" class="password-toggle" :aria-label="mostrarConfirmacion ? 'Ocultar confirmación' : 'Mostrar confirmación'" :aria-pressed="mostrarConfirmacion" @click="mostrarConfirmacion = !mostrarConfirmacion">
-                {{ mostrarConfirmacion ? 'Ocultar' : 'Mostrar' }}
-              </button>
+      <form class="signup-form" @submit.prevent="registrarCuenta">
+        <section class="form-section" aria-labelledby="profile-section-title">
+          <div class="section-heading">
+            <div>
+              <h2 id="profile-section-title">Datos de {{ rolActual.nombre.toLowerCase() }}</h2>
+              <p>Los campos marcados con * son obligatorios.</p>
             </div>
           </div>
-          <small v-if="MensajeErrorContraseña" id="password-error" class="field-error form-grid__full">{{ MensajeErrorContraseña }}</small>
+
+          <div v-if="tabActiva === 'turista'" class="form-grid">
+            <div class="field-group">
+              <label for="first-name">Nombres *</label>
+              <input id="first-name" v-model="formulario.first_name" type="text" name="given-name" autocomplete="given-name" placeholder="Ej. Laura" required />
+            </div>
+            <div class="field-group">
+              <label for="last-name">Apellidos *</label>
+              <input id="last-name" v-model="formulario.last_name" type="text" name="family-name" autocomplete="family-name" placeholder="Ej. Gómez" required />
+            </div>
+            <div class="field-group">
+              <label for="birth-date">Fecha de nacimiento *</label>
+              <input id="birth-date" v-model="formulario.fecha_nacimiento" type="date" name="bday" autocomplete="bday" required />
+            </div>
+            <div class="field-group">
+              <label for="identity-number">Número de identidad *</label>
+              <input
+                id="identity-number"
+                v-model="formulario.numero_identidad"
+                type="text"
+                inputmode="numeric"
+                maxlength="10"
+                placeholder="10 dígitos"
+                :aria-invalid="Boolean(MensajeErrorIdentidad)"
+                :aria-describedby="MensajeErrorIdentidad ? 'identity-error' : 'identity-help'"
+                required
+              />
+              <small v-if="!MensajeErrorIdentidad" id="identity-help" class="field-help">Sin puntos ni espacios.</small>
+              <small v-else id="identity-error" class="field-error">{{ MensajeErrorIdentidad }}</small>
+            </div>
+            <div class="field-group form-grid__full">
+              <label for="tourist-phone">Teléfono <span>(opcional)</span></label>
+              <input
+                id="tourist-phone"
+                v-model="formulario.numero_telefonico"
+                type="tel"
+                name="tel"
+                autocomplete="tel"
+                inputmode="tel"
+                maxlength="20"
+                placeholder="Ej. 300 123 4567"
+                :aria-invalid="Boolean(MensajeErrorTelefono)"
+                :aria-describedby="MensajeErrorTelefono ? 'tourist-phone-error' : undefined"
+              />
+              <small v-if="MensajeErrorTelefono" id="tourist-phone-error" class="field-error">{{ MensajeErrorTelefono }}</small>
+            </div>
+          </div>
+
+          <div v-else class="form-grid">
+            <div class="field-group form-grid__full">
+              <label :for="tabActiva === 'agencia' ? 'agency-name' : 'company-name'">
+                {{ tabActiva === 'agencia' ? 'Nombre de la agencia' : 'Nombre de la empresa' }} *
+              </label>
+              <input
+                :id="tabActiva === 'agencia' ? 'agency-name' : 'company-name'"
+                v-model="nombreOrganizacion"
+                type="text"
+                name="organization"
+                autocomplete="organization"
+                maxlength="50"
+                :placeholder="tabActiva === 'agencia' ? 'Ej. Senderos del Amazonas' : 'Ej. Equipos Selva'"
+                :aria-invalid="Boolean(MensejeErrorUsername)"
+                :aria-describedby="MensejeErrorUsername ? 'organization-error' : undefined"
+                required
+              />
+              <small v-if="MensejeErrorUsername" id="organization-error" class="field-error">{{ MensejeErrorUsername }}</small>
+            </div>
+            <div class="field-group form-grid__full">
+              <label for="organization-phone">Teléfono *</label>
+              <input
+                id="organization-phone"
+                v-model="formulario.numero_telefonico"
+                type="tel"
+                name="tel"
+                autocomplete="tel"
+                inputmode="numeric"
+                maxlength="20"
+                placeholder="Ej. 300 123 4567"
+                :aria-invalid="Boolean(MensajeErrorTelefono)"
+                :aria-describedby="MensajeErrorTelefono ? 'phone-error' : 'phone-help'"
+                required
+              />
+              <small v-if="!MensajeErrorTelefono" id="phone-help" class="field-help">Número colombiano de 10 dígitos.</small>
+              <small v-else id="phone-error" class="field-error">{{ MensajeErrorTelefono }}</small>
+            </div>
+          </div>
+        </section>
+
+        <section class="form-section" aria-labelledby="access-section-title">
+          <div class="section-heading">
+            <div>
+              <h2 id="access-section-title">Datos de acceso</h2>
+              <p>Usarás este correo y contraseña para ingresar.</p>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label for="signup-email">Correo electrónico *</label>
+            <input
+              id="signup-email"
+              v-model="formulario.email"
+              type="email"
+              name="email"
+              autocomplete="email"
+              inputmode="email"
+              placeholder="nombre@correo.com"
+              :aria-invalid="Boolean(MensejeErrorEmail)"
+              :aria-describedby="MensejeErrorEmail ? 'email-error' : undefined"
+              required
+            />
+            <small v-if="MensejeErrorEmail" id="email-error" class="field-error">{{ MensejeErrorEmail }}</small>
+          </div>
+
+          <div class="form-grid password-grid">
+            <div class="field-group">
+              <label for="signup-password">Contraseña *</label>
+              <div class="password-field">
+                <input
+                  id="signup-password"
+                  v-model="formulario.password"
+                  :type="mostrarPassword ? 'text' : 'password'"
+                  name="new-password"
+                  autocomplete="new-password"
+                  placeholder="Mínimo 8 caracteres"
+                  :aria-invalid="Boolean(MensajeErrorContraseña)"
+                  :aria-describedby="MensajeErrorContraseña ? 'password-error' : 'password-help'"
+                  minlength="8"
+                  required
+                />
+                <button type="button" class="password-toggle" :aria-label="mostrarPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'" :aria-pressed="mostrarPassword" @click="mostrarPassword = !mostrarPassword">
+                  {{ mostrarPassword ? 'Ocultar' : 'Mostrar' }}
+                </button>
+              </div>
+              <small v-if="!MensajeErrorContraseña" id="password-help" class="field-help">Usa al menos 8 caracteres.</small>
+            </div>
+            <div class="field-group">
+              <label for="confirm-password">Confirma la contraseña *</label>
+              <div class="password-field">
+                <input
+                  id="confirm-password"
+                  v-model="formulario.confirmPassword"
+                  :type="mostrarConfirmacion ? 'text' : 'password'"
+                  name="confirm-password"
+                  autocomplete="new-password"
+                  placeholder="Repite la contraseña"
+                  :aria-invalid="Boolean(MensajeErrorContraseña)"
+                  :aria-describedby="MensajeErrorContraseña ? 'password-error' : undefined"
+                  required
+                />
+                <button type="button" class="password-toggle" :aria-label="mostrarConfirmacion ? 'Ocultar confirmación' : 'Mostrar confirmación'" :aria-pressed="mostrarConfirmacion" @click="mostrarConfirmacion = !mostrarConfirmacion">
+                  {{ mostrarConfirmacion ? 'Ocultar' : 'Mostrar' }}
+                </button>
+              </div>
+            </div>
+            <small v-if="MensajeErrorContraseña" id="password-error" class="field-error form-grid__full">{{ MensajeErrorContraseña }}</small>
+          </div>
+        </section>
+
+        <div class="consent-box">
+          <label class="consent-label" for="acepta-terminos">
+            <input
+              id="acepta-terminos"
+              v-model="formulario.acepta_terminos"
+              type="checkbox"
+              :aria-invalid="Boolean(MensajeErrorTerminos)"
+              :aria-describedby="MensajeErrorTerminos ? 'terms-error' : undefined"
+              required
+            />
+            <span>
+              Acepto los
+              <router-link to="/terminos" target="_blank" rel="noopener noreferrer">Términos y Condiciones</router-link>
+              y autorizo el tratamiento de mis datos personales conforme a la
+              <router-link to="/privacidad" target="_blank" rel="noopener noreferrer">Política de Privacidad (Ley 1581 de 2012)</router-link>. *
+            </span>
+          </label>
+          <small v-if="MensajeErrorTerminos" id="terms-error" class="field-error">{{ MensajeErrorTerminos }}</small>
         </div>
-      </section>
 
-      <button type="submit" class="primary-action" :disabled="cargando" :aria-describedby="errorGeneral ? 'signup-error' : undefined">
-        <svg v-if="cargando" class="spinner" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M21 12a9 9 0 0 0-9-9" /></svg>
-        {{ cargando ? 'Creando cuenta…' : `Crear cuenta de ${rolActual.nombre.toLowerCase()}` }}
-      </button>
-    </form>
+        <button type="submit" class="primary-action" :disabled="cargando" :aria-describedby="errorGeneral ? 'signup-error' : undefined">
+          <svg v-if="cargando" class="spinner" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M21 12a9 9 0 0 0-9-9" /></svg>
+          {{ cargando ? 'Creando cuenta…' : `Crear cuenta de ${rolActual.nombre.toLowerCase()}` }}
+        </button>
+      </form>
 
-    <p class="auth-switch">
-      ¿Ya tienes una cuenta?
-      <router-link to="/auth/login">Iniciar sesión</router-link>
-    </p>
+      <p class="auth-switch">
+        ¿Ya tienes una cuenta?
+        <router-link to="/auth/login">Iniciar sesión</router-link>
+      </p>
+    </template>
   </AuthLayout>
 </template>
 
@@ -425,7 +611,7 @@ const registrarCuenta = async () => {
 .auth-heading { margin-bottom: 28px; }
 .back-link { display: inline-flex; align-items: center; gap: 4px; margin-bottom: 26px; color: #47604e; font-size: .88rem; font-weight: 700; text-decoration: none; }
 .back-link:hover { color: #17652d; text-decoration: underline; text-underline-offset: 4px; }
-.back-link:focus-visible, .auth-switch a:focus-visible { border-radius: 4px; outline: 3px solid rgba(45, 141, 65, .3); outline-offset: 3px; }
+.back-link:focus-visible, .auth-switch a:focus-visible, .consent-label a:focus-visible { border-radius: 4px; outline: 3px solid rgba(45, 141, 65, .3); outline-offset: 3px; }
 .back-link svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .auth-heading h1 { margin: 0 0 9px; color: #13271a; font-size: clamp(2rem, 4vw, 2.65rem); font-weight: 800; line-height: 1.08; letter-spacing: -.035em; }
 .auth-heading p { margin: 0; color: #5a685e; font-size: .96rem; line-height: 1.55; }
@@ -466,10 +652,21 @@ const registrarCuenta = async () => {
 .password-field input { padding-right: 82px; }
 .password-toggle { position: absolute; top: 50%; right: 6px; min-height: 34px; transform: translateY(-50%); border: 0; border-radius: 8px; background: transparent; padding: 0 8px; color: #246a35; font-size: .75rem; font-weight: 800; cursor: pointer; }
 .password-toggle:hover { background: #edf6ef; }
-.password-toggle:focus-visible, .primary-action:focus-visible { outline: 3px solid rgba(45, 141, 65, .32); outline-offset: 3px; }
-.primary-action { min-height: 52px; display: inline-flex; align-items: center; justify-content: center; gap: 10px; border: 0; border-radius: 12px; background: #17652d; padding: 0 20px; color: #fff; font-size: .95rem; font-weight: 800; cursor: pointer; transition: background-color 160ms ease, transform 160ms ease; }
+.password-toggle:focus-visible, .primary-action:focus-visible, .secondary-action:focus-visible { outline: 3px solid rgba(45, 141, 65, .32); outline-offset: 3px; }
+.consent-box { display: grid; gap: 6px; padding: 14px 16px; border: 1px solid #d8e3da; border-radius: 12px; background: #f8fbf9; }
+.consent-label { display: flex; align-items: flex-start; gap: 10px; color: #29432f; font-size: .82rem; line-height: 1.5; cursor: pointer; }
+.consent-label input[type="checkbox"] { flex: 0 0 auto; width: 18px; height: 18px; margin-top: 2px; accent-color: #17652d; cursor: pointer; }
+.consent-label a { color: #17652d; font-weight: 750; text-decoration: underline; text-underline-offset: 3px; }
+.primary-action { min-height: 52px; display: inline-flex; align-items: center; justify-content: center; gap: 10px; border: 0; border-radius: 12px; background: #17652d; padding: 0 20px; color: #fff; font-size: .95rem; font-weight: 800; cursor: pointer; transition: background-color 160ms ease, transform 160ms ease; text-decoration: none; }
 .primary-action:hover:not(:disabled) { background: #104d22; transform: translateY(-1px); }
 .primary-action:disabled { cursor: wait; opacity: .72; }
+.secondary-action { min-height: 48px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid #17652d; border-radius: 12px; background: #fff; padding: 0 20px; color: #17652d; font-size: .92rem; font-weight: 800; cursor: pointer; transition: background-color 160ms ease; }
+.secondary-action:hover:not(:disabled) { background: #edf6ef; }
+.secondary-action:disabled { cursor: not-allowed; opacity: .65; }
+.pending-actions { display: grid; gap: 12px; margin-top: 20px; }
+.status-banner { margin-bottom: 18px; border-radius: 12px; padding: 13px 15px; font-size: .88rem; line-height: 1.5; font-weight: 600; }
+.status-banner--ok { border: 1px solid #b9dfc4; background: #eef9f1; color: #14532d; }
+.status-banner--warn { border: 1px solid #f5d495; background: #fff9eb; color: #854d0e; }
 .spinner { width: 20px; height: 20px; animation: spin 750ms linear infinite; fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; }
 .spinner circle { opacity: .25; }
 .form-alert { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 24px; border: 1px solid #efc1bc; border-radius: 12px; background: #fff4f2; padding: 12px 14px; color: #8b2921; font-size: .86rem; line-height: 1.45; }

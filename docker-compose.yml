@@ -2,10 +2,12 @@ services:
   # Frontend / Web Server
   frontend:
     container_name: amazoniaviva-frontend
-    build:                             
-      context: ./frontend_project   
+    build:
+      context: ./frontend_project
       dockerfile: Dockerfile
     image: patrick190/amazoniaviva_frontend:latest
+    env_file:
+      - .env
     deploy:
       resources:
         limits:
@@ -15,10 +17,17 @@ services:
     expose:
       - "80"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:80/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - proxy-network
-    restart: always
+    restart: unless-stopped
 
   # Django Application (Backend)
   backend:
@@ -37,20 +46,131 @@ services:
       - .env
     expose:
       - "8000"
-    # Si decides usar la base de datos local SQLite o mapear variables como volumen en el futuro:
-    # volumes:
-    #   - ./.env:/app/.env
-    #   - amazoniaviva_db_data:/app/db_data
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >
+          python -c "import os, urllib.request;
+          host = next((('health.' + h.lstrip('.')) if h.startswith('.') else h for h in (x.strip() for x in os.environ.get('ALLOWED_HOSTS', '127.0.0.1').split(',')) if h and h != '*'), '127.0.0.1');
+          req = urllib.request.Request('http://127.0.0.1:8000/admin/login/', headers={'Host': host, 'X-Forwarded-Proto': 'https'});
+          resp = urllib.request.urlopen(req, timeout=5);
+          assert resp.status == 200"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     networks:
+      - amazoniaviva-network
       - proxy-network
-    restart: always
+    restart: unless-stopped
 
+  # 1-Minute Scheduler (expirar_pedidos)
+  scheduler:
+    container_name: amazoniaviva-scheduler
+    build:
+      context: .
+      dockerfile: amazoniaviva/Dockerfile
+    image: patrick190/amazoniaviva_backend:latest
+    command:
+      - sh
+      - -c
+      - |
+        trap 'exit 0' TERM INT
+        echo "[scheduler] Starting expirar_pedidos loop (60s interval)..."
+        while true; do
+          python manage.py expirar_pedidos || echo "[scheduler] ERROR executing expirar_pedidos at $$(date -u +%Y-%m-%dT%H:%M:%SZ)" >&2
+          touch /tmp/scheduler.heartbeat
+          sleep 60 &
+          wait $$!
+        done
+    env_file:
+      - .env
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "find /tmp/scheduler.heartbeat -mmin -3 | grep -q ."]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+        reservations:
+          memory: 64M
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - amazoniaviva-network
+    restart: unless-stopped
+
+  # Automated PostgreSQL Backup (pg_dump -Fc + retention)
+  backup:
+    image: postgres:15-alpine
+    container_name: amazoniaviva-backup
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        trap 'exit 0' TERM INT
+        export PGPASSWORD="$${POSTGRES_PASSWORD}"
+        mkdir -p /backups
+        RETENTION_DAYS="$${BACKUP_RETENTION_DAYS:-14}"
+        INTERVAL_SECS="$${BACKUP_INTERVAL_SECONDS:-86400}"
+        while true; do
+          TS=$$(date -u +%Y%m%dT%H%M%SZ)
+          TARGET="/backups/amazoniaviva_$${TS}.dump"
+          TMP="$${TARGET}.tmp"
+          echo "[backup] Starting pg_dump at $${TS}..."
+          if pg_dump -h db -p 5432 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -Fc -Z 6 -f "$$TMP" && [ -s "$$TMP" ]; then
+            mv "$$TMP" "$$TARGET"
+            echo "[backup] Completed $${TARGET} ($$(du -h "$$TARGET" | cut -f1))"
+            find /backups -type f -name 'amazoniaviva_*.dump' -mtime +"$${RETENTION_DAYS}" -delete
+          else
+            rm -f "$$TMP"
+            echo "[backup] ERROR: pg_dump failed at $${TS}" >&2
+          fi
+          sleep "$${INTERVAL_SECS}" &
+          wait $$!
+        done
+    env_file:
+      - .env
+    volumes:
+      - postgres_backups:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h db -p 5432 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" && [ -d /backups ]"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+        reservations:
+          memory: 64M
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - amazoniaviva-network
+    restart: unless-stopped
+
+  # PostgreSQL Database (Internal Only — NO host ports)
   db:
     image: postgres:15-alpine
     container_name: amazoniaviva_db
-    restart:  always
-    ports:
-      - "5433:5432"
+    restart: unless-stopped
     environment:
       - POSTGRES_DB=${POSTGRES_DB}
       - POSTGRES_USER=${POSTGRES_USER}
@@ -59,36 +179,28 @@ services:
       - .env
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 128M
     networks:
-      - proxy-network
-
-  # Opcional: Database (si en algún momento decides migrar de SQLite a MySQL/PostgreSQL como en tu ejemplo)
-  # db:
-  #   container_name: amazoniaviva-mysql
-  #   image: mysql:8.0
-  #   deploy:
-  #     resources:
-  #       limits:
-  #         memory: 1G
-  #       reservations:
-  #         memory: 512M
-  #   restart: always
-  #   environment:
-  #     MYSQL_DATABASE: ${DB_DATABASE}
-  #     MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
-  #     MYSQL_USER: ${DB_USERNAME}
-  #     MYSQL_PASSWORD: ${DB_PASSWORD}
-  #   volumes:
-  #     - amazoniaviva_db_data:/var/lib/mysql
-  #   networks:
-  #     - amazoniaviva-network
+      - amazoniaviva-network
 
 networks:
   amazoniaviva-network:
     driver: bridge
+    internal: true
   proxy-network:
     external: true
-  
 
 volumes:
   postgres_data:
+  postgres_backups:

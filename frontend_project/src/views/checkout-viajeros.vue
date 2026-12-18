@@ -557,8 +557,12 @@ const btnClasses = computed(() => {
               </button>
 
               <!-- Microcopy trust -->
-              <p class="text-center text-white/20 text-[10px] leading-relaxed pt-2">
-                Al continuar aceptas las condiciones de reserva y el manifiesto de pasajeros de Amazonia Viva.
+              <p class="text-center text-white/40 text-[10px] leading-relaxed pt-2">
+                Al continuar aceptas las
+                <router-link to="/terminos" target="_blank" rel="noopener noreferrer" class="underline text-emerald-400 hover:text-emerald-300">condiciones de reserva</router-link>,
+                el manifiesto de pasajeros y el
+                <router-link to="/privacidad" target="_blank" rel="noopener noreferrer" class="underline text-emerald-400 hover:text-emerald-300">tratamiento de datos</router-link>
+                de Amazonia Viva.
               </p>
             </div>
           </div>

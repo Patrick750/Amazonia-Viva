@@ -29,9 +29,24 @@
           <h1 class="text-2xl font-bold text-white">{{ nombreEmpresa }}</h1>
           <p class="text-emerald-200 text-sm mt-1">{{ perfil.email }}</p>
           <div class="flex items-center justify-center sm:justify-start gap-2 mt-2">
-            <span class="inline-flex items-center gap-1 bg-emerald-600/60 border border-emerald-400/40 text-emerald-100 text-xs px-2.5 py-1 rounded-full">
+            <span
+              v-if="perfil.documentos_verificados_admin"
+              class="inline-flex items-center gap-1 bg-emerald-600/60 border border-emerald-400/40 text-emerald-100 text-xs px-2.5 py-1 rounded-full"
+            >
               <svg class="w-3 h-3" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"/></svg>
-              Perfil verificado
+              Verificado por administración
+            </span>
+            <span
+              v-else-if="tieneDocumentosRegistrados"
+              class="inline-flex items-center gap-1 bg-amber-500/20 border border-amber-300/40 text-amber-100 text-xs px-2.5 py-1 rounded-full"
+            >
+              Documentación registrada
+            </span>
+            <span
+              v-else
+              class="inline-flex items-center gap-1 bg-white/10 border border-white/25 text-white/90 text-xs px-2.5 py-1 rounded-full"
+            >
+              Documentación pendiente
             </span>
           </div>
         </div>
@@ -139,6 +154,9 @@
                       <p v-if="successMsg" class="text-emerald-600 text-xs font-black uppercase tracking-tighter flex items-center gap-1">
                         <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"/></svg>
                         ¡Sincronizado!
+                      </p>
+                      <p v-else-if="errorMsg" role="alert" class="text-red-600 text-xs font-bold">
+                        {{ errorMsg }}
                       </p>
                     </transition>
                   </div>
@@ -279,9 +297,14 @@ const perfil = reactive({
   numero_telefonico: '', descripcion: '',
   informacion_contacto: {}, horario_atencion: '',
   nit: '', rnt: '', rut: '',
+  documentos_verificados_admin: false,
   foto_url: null,
   foto_portada_url: null,
 })
+
+const tieneDocumentosRegistrados = computed(() =>
+  Boolean((perfil.nit || '').trim() || (perfil.rut || '').trim() || (perfil.rnt || '').trim())
+)
 
 const form = reactive({
   nombreEmpresa: '',
@@ -345,6 +368,7 @@ onMounted(async () => {
     })
   } catch (err) {
     console.error('Error cargando perfil:', err)
+    errorMsg.value = err?.response?.data?.detail || 'No pudimos cargar los datos de tu perfil.'
   }
 })
 
@@ -357,11 +381,10 @@ async function guardar() {
     const payload = {
       numero_telefonico: form.numero_telefonico,
       descripcion: form.descripcion,
-      // Usar perfil directamente para asegurar que los datos del validador se incluyan
-      nit: perfil.nit,
-      rut: perfil.rut,
-      rnt: perfil.rnt,
     }
+    if ((perfil.nit || '').trim()) payload.nit = perfil.nit.trim()
+    if ((perfil.rut || '').trim()) payload.rut = perfil.rut.trim()
+    if ((perfil.rnt || '').trim()) payload.rnt = perfil.rnt.trim()
     if (normalizedRol.value === 'agencia' || normalizedRol.value === 'proveedor') {
       payload.horario_atencion    = form.horario_atencion
       payload.informacion_contacto = Object.fromEntries(
@@ -377,9 +400,9 @@ async function guardar() {
     const { data } = await clienteAxios.patch('api/perfil/', payload)
     Object.assign(perfil, data)
     // Sincronizar de vuelta al form por si acaso
-    form.nit = data.nit
-    form.rut = data.rut
-    form.rnt = data.rnt
+    form.nit = data.nit || ''
+    form.rut = data.rut || ''
+    form.rnt = data.rnt || ''
     // ── Actualizar header en tiempo real ──
     const nuevoNombre = form.nombreEmpresa
     const key = normalizedRol.value === 'agencia' ? 'nombre_agencia' : 'nombre_empresa'

@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import re
+from datetime import timezone as dt_timezone
 from urllib.parse import urlencode, urlsplit
 import requests
 from django.conf import settings
@@ -11,7 +12,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import ValidationError, APIException
 from .models import Venta, EventoPago, Usuario, Productos, PaqueteTuristico
-from .compras import liberar_pedido
+from .compras import liberar_pedido, limpiar_carrito_por_venta
 
 
 class WompiUnavailable(APIException):
@@ -40,7 +41,7 @@ def checkout_url(venta):
     if venta.estado_pago != 'Pendiente' or venta.ambiente_pago != settings.WOMPI_ENVIRONMENT or not venta.vence_en or venta.vence_en <= timezone.now():
         return None
     importe = int(venta.total * 100)
-    vencimiento = venta.vence_en.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+    vencimiento = venta.vence_en.astimezone(dt_timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
     firma = hashlib.sha256(f'{venta.referencia_pago}{importe}{venta.moneda}{vencimiento}{settings.WOMPI_INTEGRITY_SECRET}'.encode()).hexdigest()
     redirect = settings.WOMPI_REDIRECT_URL
     redirect += ('&' if '?' in redirect else '?') + urlencode({'venta_id': venta.pk})
@@ -121,8 +122,8 @@ def procesar_evento(evento):
     # Saldo y devoluciones se serializan con retiros del titular.
     detalles = list(original.detalles_venta.all())
     owners = {original.usuario_id}
-    owners.update(Productos.objects.filter(pk__in=[d.producto for d in detalles]).values_list('proveedor_id', flat=True))
-    owners.update(PaqueteTuristico.objects.filter(pk__in=[d.paquete for d in detalles]).values_list('agencia_id', flat=True))
+    owners.update(Productos.objects.filter(pk__in=[d.producto_id for d in detalles if d.producto_id]).values_list('proveedor_id', flat=True))
+    owners.update(PaqueteTuristico.objects.filter(pk__in=[d.paquete_id for d in detalles if d.paquete_id]).values_list('agencia_id', flat=True))
     with transaction.atomic():
         for user_id in sorted(owners):
             Usuario.objects.select_for_update().get(pk=user_id)
@@ -147,11 +148,12 @@ def procesar_evento(evento):
             else:
                 venta.estado = 'Completado'
                 venta.estado_pago = 'Pagado' if settings.WOMPI_ENVIRONMENT == 'prod' else 'Simulado'
-                for detalle in venta.detalles_venta.select_for_update():
+                for detalle in venta.detalles_venta.select_for_update().order_by('pk'):
                     if detalle.estado != 'Pendiente de Pago':
                         raise ValidationError({'error': 'Pedido requiere conciliación de sus reservas.'})
-                    detalle.estado = 'Pendiente de Empaque' if detalle.producto else 'Confirmado'
+                    detalle.estado = 'Pendiente de Empaque' if detalle.producto_id else 'Confirmado'
                     detalle.save(update_fields=['estado'])
+                limpiar_carrito_por_venta(venta)
                 resultado = 'Confirmado'
         elif estado == 'APPROVED' and venta.estado_pago == 'Fallido':
             # El inventario ya fue liberado; no volver a confirmar ni reponer reservas.
@@ -162,10 +164,21 @@ def procesar_evento(evento):
             venta.refresh_from_db()
             resultado = 'Liberado'
         elif estado == 'VOIDED' and venta.estado_pago in {'Pagado', 'Simulado'}:
+            for detalle in venta.detalles_venta.select_for_update().order_by('producto_id', 'paquete_id', 'pk'):
+                if detalle.producto_id:
+                    if detalle.estado == 'Pendiente de Empaque':
+                        producto = Productos.objects.select_for_update().filter(pk=detalle.producto_id).first()
+                        if producto:
+                            producto.stock += detalle.cantidad
+                            producto.save(update_fields=['stock'])
+                    detalle.estado = 'Reembolsado'
+                elif detalle.paquete_id:
+                    PaqueteTuristico.objects.select_for_update().filter(pk=detalle.paquete_id).first()
+                    detalle.estado = 'Reembolso'
+                detalle.save(update_fields=['estado'])
+            venta.reservas_fecha_venta.all().delete()
             venta.estado_pago = 'Reembolsado'
             venta.estado = 'Cancelado'
-            venta.detalles_venta.update(estado='Reembolsado')
-            venta.reservas_fecha_venta.all().delete()
             resultado = 'Anulado'
         venta.save(update_fields=['estado', 'estado_pago'])
         EventoPago.objects.create(venta=venta, checksum=checksum, transaccion=ident,

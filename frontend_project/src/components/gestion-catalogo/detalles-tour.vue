@@ -116,7 +116,7 @@ const getNombreActividad = (id) => {
 
 <template>
   <Teleport to="body">
-    <div v-if="abrir" class="fixed inset-0 z-[80] flex items-center justify-center p-4 sm:p-6 animate-fade-in" @click.self="emit('cerrar')">
+    <div v-if="abrir" role="dialog" aria-modal="true" tabindex="-1" @keydown.esc="emit('cerrar')" class="fixed inset-0 z-[80] flex items-center justify-center p-4 sm:p-6 animate-fade-in" @click.self="emit('cerrar')">
       
       <!-- Backdrop -->
       <div class="absolute inset-0 bg-[#06120b]/90 backdrop-blur-md"></div>
@@ -137,11 +137,11 @@ const getNombreActividad = (id) => {
 
                 <!-- Flechas -->
                 <div class="absolute inset-x-4 top-1/2 -translate-y-1/2 flex justify-between pointer-events-none z-20">
-                    <button @click.stop="prevSlide"
+                    <button type="button" @click.stop="prevSlide" aria-label="Imagen anterior"
                         class="pointer-events-auto w-12 h-12 rounded-2xl bg-black/40 hover:bg-emerald-500 hover:text-black backdrop-blur-xl flex items-center justify-center text-white transition-all hover:scale-110 shadow-2xl border border-white/5">
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg>
                     </button>
-                    <button @click.stop="nextSlide"
+                    <button type="button" @click.stop="nextSlide" aria-label="Imagen siguiente"
                         class="pointer-events-auto w-12 h-12 rounded-2xl bg-black/40 hover:bg-emerald-500 hover:text-black backdrop-blur-xl flex items-center justify-center text-white transition-all hover:scale-110 shadow-2xl border border-white/5">
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
                     </button>
@@ -151,7 +151,9 @@ const getNombreActividad = (id) => {
                 <div class="absolute bottom-10 left-1/2 -translate-x-1/2 flex items-center gap-4 z-20">
                     <div class="flex gap-2 p-2 rounded-full bg-black/40 backdrop-blur-xl border border-white/5">
                         <button v-for="(img, i) in images" :key="'dot-'+i"
+                            type="button"
                             @click.stop="goToSlide(i)"
+                            :aria-label="`Ver imagen ${i + 1}`"
                             :class="['w-2 h-2 rounded-full transition-all duration-500', i === currentSlide ? 'bg-emerald-400 w-6' : 'bg-white/20 hover:bg-white/40']"
                         />
                     </div>
@@ -181,7 +183,7 @@ const getNombreActividad = (id) => {
             <div class="absolute inset-0 bg-gradient-to-r from-[#0d2114]/60 via-transparent to-transparent pointer-events-none"></div>
 
             <!-- Boton de cerrar -->
-            <button @click="emit('cerrar')" class="absolute top-6 right-6 w-12 h-12 bg-white/10 hover:bg-rose-500 text-white backdrop-blur-xl rounded-2xl flex items-center justify-center transition-all hover:rotate-90 z-30 border border-white/10 shadow-2xl">
+            <button type="button" @click="emit('cerrar')" aria-label="Cerrar detalle" class="absolute top-6 right-6 w-12 h-12 bg-white/10 hover:bg-rose-500 text-white backdrop-blur-xl rounded-2xl flex items-center justify-center transition-all hover:rotate-90 z-30 border border-white/10 shadow-2xl">
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
             </button>
 

@@ -2,9 +2,10 @@ from django.conf import settings
 from django.core.management.base import CommandError
 import random
 import cloudinary.uploader
-from datetime import date, timedelta
+from datetime import timedelta
 from decimal import Decimal
 from django.core.management.base import BaseCommand
+from django.utils import timezone
 from autenticacion.models import (
     Agencia, PaqueteTuristico, Actividad, CategoriaPaquete, DestinoTuristico,
     ModalidadTurismo,
@@ -95,7 +96,7 @@ def construir_estandar(base, actividades, referencia):
             "estado": "vigente",
             "organismo": "Organismo evaluador de demostración",
             "codigo": f"DEMO-{referencia}",
-            "vigente_hasta": (date.today() + timedelta(days=365)).isoformat(),
+            "vigente_hasta": (timezone.localdate() + timedelta(days=365)).isoformat(),
         }
     else:
         certificacion = {"estado": "no_aplica", "organismo": "", "codigo": "", "vigente_hasta": ""}
@@ -206,7 +207,7 @@ class Command(BaseCommand):
 
             for _ in range(num_paquetes):
                 base = random.choice(TOURS_DATA)
-                fecha = date.today() + timedelta(days=random.randint(10, 60)) if random.random() > 0.5 else None
+                fecha = timezone.localdate() + timedelta(days=random.randint(10, 60)) if random.random() > 0.5 else None
                 seleccion = random.sample(actividades, k=3)
 
                 paquete = PaqueteTuristico.objects.create(

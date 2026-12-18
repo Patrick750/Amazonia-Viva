@@ -8,6 +8,9 @@
     import Notificacion from '@/components/notificacion.vue';
     import { pedirActividades } from '@/composables/gestion-tours/actividades';
     import { paquetes } from '@/composables/gestion-tours/paquetes';
+    import { useNotificacion } from '@/composables/useNotificacion';
+
+    const { mostrarNotificacion } = useNotificacion();
 
     // --- ESTADO DEL MODAL ---
     const isModalOpen = ref(false);
@@ -89,8 +92,29 @@
         isModalCargaMasivaOpen.value = false;
     };
 
+    const paquetesTraidos = ref([]);
+    const isLoadingPaquetes = ref(true);
+    const errorPaquetes = ref('');
+
+    const cargarPaquetes = async () => {
+        isLoadingPaquetes.value = true;
+        errorPaquetes.value = '';
+        try {
+            const data = await paquetes();
+            paquetesTraidos.value = Array.isArray(data) ? data : [];
+        } catch (error) {
+            paquetesTraidos.value = [];
+            errorPaquetes.value = error.response?.data?.error || error.response?.data?.detail || 'No pudimos cargar tus tours. Intenta nuevamente.';
+        } finally {
+            isLoadingPaquetes.value = false;
+        }
+    };
+
     const onCargaMasivaExitosa = async () => {
-        paquetesTraidos.value = await paquetes();
+        await cargarPaquetes();
+        if (errorPaquetes.value) {
+            mostrarNotificacion(errorPaquetes.value, 'error');
+        }
     };
 
     // --- DATOS ---
@@ -106,10 +130,7 @@
         }
     });
 
-    const paquetesTraidos = ref([]);
-    onMounted(async () => {
-        paquetesTraidos.value = await paquetes();
-    });
+    onMounted(cargarPaquetes);
 
 </script>
 
@@ -139,12 +160,12 @@
             <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M15 10.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1 1 15 0Z"/></svg>
             Recorridos GPS
           </router-link>
-          <button @click="abrirModalCargaMasiva"
+          <button type="button" @click="abrirModalCargaMasiva"
                   class="flex w-full items-center justify-center gap-2 sm:w-auto bg-emerald-500/10 border border-emerald-500/30 hover:bg-emerald-500/20 text-emerald-400 font-black py-4 px-6 rounded-2xl transition-all shadow-lg hover:-translate-y-0.5 active:scale-95 uppercase tracking-widest text-[11px]">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5"/></svg>
             Carga Masiva
           </button>
-          <button @click="abrirModalNuevo" 
+          <button type="button" @click="abrirModalNuevo" 
                   class="group flex w-full items-center justify-center gap-3 sm:w-auto bg-emerald-600 hover:bg-emerald-500 text-black font-black uppercase tracking-widest text-[11px] py-4 px-8 rounded-2xl transition-all shadow-xl shadow-emerald-900/20 hover:-translate-y-1 active:translate-y-0">
             <div class="w-6 h-6 rounded-lg bg-black/10 flex items-center justify-center group-hover:rotate-90 transition-transform">
               <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
@@ -153,7 +174,25 @@
           </button>
         </div>
       </header>
+
+      <div v-if="errorActividades" role="alert" class="mb-6 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-5 py-4 text-xs font-bold text-amber-200">
+        {{ errorActividades }}
+      </div>
+
+      <div v-if="isLoadingPaquetes" class="bg-white/5 border border-white/10 rounded-[2.5rem] p-16 text-center space-y-3">
+        <div class="w-8 h-8 mx-auto rounded-full border-2 border-emerald-500/30 border-t-emerald-400 animate-spin"></div>
+        <p class="text-xs font-bold uppercase tracking-widest text-white/50">Cargando tus tours...</p>
+      </div>
+
+      <div v-else-if="errorPaquetes" role="alert" class="bg-rose-500/10 border border-rose-500/20 rounded-[2.5rem] p-12 text-center space-y-4">
+        <p class="text-sm font-bold text-rose-300">{{ errorPaquetes }}</p>
+        <button type="button" @click="cargarPaquetes" class="px-6 py-3 rounded-2xl bg-emerald-500 text-black text-xs font-black uppercase tracking-widest hover:bg-emerald-400 transition-colors">
+          Reintentar
+        </button>
+      </div>
+
       <Tours
+        v-else
         :datos="paquetesTraidos"
         @editar="editarTour"
         @eliminar="abrirModalEliminar"

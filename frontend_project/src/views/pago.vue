@@ -1,209 +1,581 @@
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue';
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import axios from '@/api/axios';
 import { useRouter, useRoute } from 'vue-router';
 import { useCarrito } from '@/composables/useCarrito';
 import { useCatalogo } from '@/composables/useCatalogo';
-
+import { formatearFechaHoraColombia } from '@/utils/fechaColombia';
 
 const router = useRouter();
 const route = useRoute();
-const { 
-  totalFinal, 
-  subtotalProductos, 
-  subtotalTours, 
+const {
+  totalFinal,
+  subtotalProductos,
+  subtotalTours,
   tarifaEcologica,
   toursSeleccionados,
   productosSeleccionados,
   itemsSeleccionados,
-  itemsCarrito
+  itemsCarrito,
+  cargarDesdeBackend,
 } = useCarrito();
 
 const { actualizarStockLocal } = useCatalogo();
 
-
-const mostrarModalExito = ref(false);
+const modalEstadoAbierto = ref(false);
 const mostrarModalTerminos = ref(false);
 const omitirModalTerminos = ref(false);
 const haOmitidoTerminos = ref(localStorage.getItem('omitirTerminosModal') === 'true');
+const rolUsuario = localStorage.getItem('rol') || '';
 
+const safeJsonParse = (raw, fallback) => {
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
+};
 
+const esUrlWompiSegura = (url) =>
+  typeof url === 'string' && /^https:\/\/checkout\.wompi\.co\//i.test(url.trim());
+
+const extraerMensajeError = (error, fallback = 'No se pudo completar la operación. Puedes reintentar.') => {
+  const data = error?.response?.data;
+  if (!data) return fallback;
+  if (typeof data === 'string' && data.trim()) return data.trim();
+  if (typeof data.error === 'string' && data.error.trim()) return data.error.trim();
+  if (typeof data.detail === 'string' && data.detail.trim()) return data.detail.trim();
+  if (typeof data.mensaje === 'string' && data.mensaje.trim()) return data.mensaje.trim();
+  if (typeof data === 'object') {
+    const mensajes = [];
+    const recolectar = (obj, prefijo = '') => {
+      if (Array.isArray(obj)) {
+        obj.forEach(item => recolectar(item, prefijo));
+      } else if (obj && typeof obj === 'object') {
+        for (const [k, v] of Object.entries(obj)) {
+          if (k === 'venta_id') continue;
+          const ruta = prefijo ? `${prefijo}.${k}` : k;
+          recolectar(v, ruta);
+        }
+      } else if (typeof obj === 'string' && obj.trim()) {
+        mensajes.push(prefijo ? `${prefijo}: ${obj.trim()}` : obj.trim());
+      }
+    };
+    recolectar(data);
+    if (mensajes.length > 0) return mensajes.join(' · ');
+  }
+  return fallback;
+};
 
 // Determinar si hay productos físicos en el carrito para mostrar el formulario de envío
-const requiereEnvio = computed(() => {
-    // Checkear si la variable productosSeleccionados existe y tiene elementos
-    return productosSeleccionados && productosSeleccionados.value && productosSeleccionados.value.length > 0;
-});
+const requiereEnvio = computed(() =>
+  Boolean(productosSeleccionados?.value?.length > 0)
+);
 
-// Helper para formato de moneda (simplificado para mostrar)
-const formatPrecio = (valor) => 
+// Helper para formato de moneda
+const formatPrecio = (valor) =>
   new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(valor || 0);
 
 // --- ESTADOS DE FORMULARIO (Con persistencia) ---
 const formTocado = ref(false);
 
-const savedEnvio = sessionStorage.getItem('checkout_envio');
-const envio = ref(savedEnvio ? JSON.parse(savedEnvio) : {
-    nombre: '',
-    telefono: '',
-    direccion: '',
-    apto: '',
-    ciudad: ''
+const rawEnvio = safeJsonParse(sessionStorage.getItem('checkout_envio'), {});
+const envioObj = rawEnvio && typeof rawEnvio === 'object' && !Array.isArray(rawEnvio) ? rawEnvio : {};
+const envio = ref({
+  nombre: String(envioObj.nombre ?? ''),
+  telefono: String(envioObj.telefono ?? ''),
+  direccion: String(envioObj.direccion ?? ''),
+  apto: String(envioObj.apto ?? ''),
+  ciudad: String(envioObj.ciudad ?? ''),
 });
 
 // La pasarela pendiente de integración no recopila datos de tarjetas.
 sessionStorage.removeItem('checkout_forms_pago');
 watch(envio, value => sessionStorage.setItem('checkout_envio', JSON.stringify(value)), { deep: true });
+
+const envioNormalizado = computed(() => {
+  if (!requiereEnvio.value) return null;
+  return {
+    nombre: envio.value.nombre.trim(),
+    telefono: envio.value.telefono.trim(),
+    direccion: envio.value.direccion.trim(),
+    apto: envio.value.apto.trim(),
+    ciudad: envio.value.ciudad.trim(),
+  };
+});
+
+const obtenerViajerosGuardados = () => {
+  const parsed = safeJsonParse(sessionStorage.getItem('checkout_viajeros'), []);
+  return Array.isArray(parsed) ? parsed : [];
+};
+
 const resultadoPedido = ref(null);
 const errorPago = ref('');
-const consultarPedido = async () => {
-    const ventaId = route.query.venta_id || resultadoPedido.value?.venta_id;
-    if (!ventaId) return;
-    try {
-        const { data } = await axios.get(`api/venta/${encodeURIComponent(ventaId)}/estado/`);
-        const mensajes = {
-            Pagado: 'Pago confirmado por Wompi.',
-            Simulado: 'Pago de prueba, sin cobro real.',
-            Pendiente: 'Aún esperamos confirmación del pago.',
-            Fallido: 'Pago fallido o pedido vencido. El inventario fue liberado.',
-            Revision: 'El pago requiere revisión. Contacta al equipo con el número del pedido.',
-            Reembolsado: 'Pago anulado o reembolsado.'
-        };
-        resultadoPedido.value = {...data, mensaje: mensajes[data.estado_pago]};
-        mostrarModalExito.value = true;
-    } catch {
-        errorPago.value = 'No se pudo consultar el pedido. Inicia sesión con la cuenta que lo creó.';
-    }
-};
-const cancelarPedidoPendiente = async () => {
-    try {
-        await axios.post(`api/venta/${resultadoPedido.value.venta_id}/cancelar/`);
-        await consultarPedido();
-    } catch {
-        errorPago.value = 'No se pudo cancelar el pedido. Consulta el estado del pago.';
-    }
-};
-onMounted(() => { if (route.query.venta_id) consultarPedido(); });
+const modalError = ref('');
+const cargandoPago = ref(false);
+const consultandoPedido = ref(false);
+const cancelandoPedido = ref(false);
+const redirigiendoWompi = ref(false);
+const tiposUltimaCompra = ref([]);
 
-const huellaPedido = computed(() => JSON.stringify({items: itemsSeleccionados.value.map(i => ({
-    id: i.id, tipo: i.tipo, cantidad: i.cantidad, fecha_reserva: i.fecha_reserva
-})), novedades: sessionStorage.getItem('checkout_viajeros') || '[]'}));
+const MENSAJES_ESTADO = {
+  Pagado: 'Pago confirmado por Wompi.',
+  Simulado: 'Pago de prueba registrado, sin cobro real.',
+  Pendiente: 'Aún esperamos la confirmación del pago por parte de Wompi.',
+  Fallido: 'Pago fallido o pedido vencido. El inventario fue liberado y tu carrito se conservó.',
+  Revision: 'El pago requiere revisión. Contacta al equipo con el número del pedido.',
+  Reembolsado: 'Pago anulado o reembolsado.',
+};
+
+const estadoModalConfig = computed(() => {
+  const estado = resultadoPedido.value?.estado_pago;
+  switch (estado) {
+    case 'Pagado':
+      return {
+        tema: 'emerald',
+        badge: 'Pago confirmado',
+        titulo: '¡Pago confirmado!',
+        iconoBg: 'bg-emerald-500/20',
+        iconoText: 'text-emerald-400',
+        badgeClass: 'bg-emerald-500/15 border-emerald-400/30 text-emerald-300',
+      };
+    case 'Simulado':
+      return {
+        tema: 'teal',
+        badge: 'Modo prueba · Sin cobro real',
+        titulo: 'Pedido simulado registrado',
+        iconoBg: 'bg-teal-500/20',
+        iconoText: 'text-teal-300',
+        badgeClass: 'bg-teal-500/15 border-teal-400/30 text-teal-200',
+      };
+    case 'Pendiente':
+      return {
+        tema: 'amber',
+        badge: 'Pendiente de confirmación',
+        titulo: 'Pago pendiente de confirmación',
+        iconoBg: 'bg-amber-500/20',
+        iconoText: 'text-amber-300',
+        badgeClass: 'bg-amber-500/15 border-amber-400/30 text-amber-200',
+      };
+    case 'Fallido':
+      return {
+        tema: 'red',
+        badge: 'No completado',
+        titulo: 'Pago no completado',
+        iconoBg: 'bg-red-500/20',
+        iconoText: 'text-red-400',
+        badgeClass: 'bg-red-500/15 border-red-400/30 text-red-300',
+      };
+    case 'Revision':
+      return {
+        tema: 'amber',
+        badge: 'En revisión',
+        titulo: 'Pago en revisión',
+        iconoBg: 'bg-amber-500/20',
+        iconoText: 'text-amber-300',
+        badgeClass: 'bg-amber-500/15 border-amber-400/30 text-amber-200',
+      };
+    case 'Reembolsado':
+      return {
+        tema: 'slate',
+        badge: 'Anulado / Reembolsado',
+        titulo: 'Pago anulado o reembolsado',
+        iconoBg: 'bg-slate-500/20',
+        iconoText: 'text-slate-300',
+        badgeClass: 'bg-slate-500/15 border-slate-400/30 text-slate-300',
+      };
+    default:
+      return {
+        tema: 'slate',
+        badge: 'Estado del pedido',
+        titulo: 'Estado del pedido',
+        iconoBg: 'bg-white/10',
+        iconoText: 'text-white/70',
+        badgeClass: 'bg-white/10 border-white/20 text-white/70',
+      };
+  }
+});
+
+const mostrarBotonReservas = computed(() => {
+  if (tiposUltimaCompra.value.length > 0) {
+    return tiposUltimaCompra.value.includes('paquete');
+  }
+  return rolUsuario === 'turista';
+});
+
+const mostrarBotonProductos = computed(() => {
+  if (tiposUltimaCompra.value.length > 0) {
+    return tiposUltimaCompra.value.includes('producto');
+  }
+  return rolUsuario === 'turista' || rolUsuario === 'agencia';
+});
+
+const MAX_POLLING_INTENTOS = 12;
+const POLLING_INTERVALO_MS = 3000;
+let pollingTimer = null;
+let pollingIntentos = 0;
+let pollingErroresConsecutivos = 0;
+const pollingActivo = ref(false);
+
+const detenerPolling = () => {
+  if (pollingTimer) {
+    clearTimeout(pollingTimer);
+    pollingTimer = null;
+  }
+  pollingActivo.value = false;
+};
+
+onBeforeUnmount(detenerPolling);
+
+const limpiarOperacionPendiente = () => {
+  sessionStorage.removeItem('checkout_operacion');
+  sessionStorage.removeItem('checkout_pending_venta');
+};
+
+const limpiarCompraConfirmada = async (itemsComprados = null) => {
+  const pendingGuardado = safeJsonParse(sessionStorage.getItem('checkout_pending_venta'), null);
+  const lista = Array.isArray(itemsComprados) && itemsComprados.length > 0
+    ? itemsComprados
+    : (Array.isArray(pendingGuardado?.items) ? pendingGuardado.items : []);
+
+  if (lista.length > 0) {
+    actualizarStockLocal(lista);
+    const clavesCompradas = new Set(lista.map(i => `${i.tipo}:${i.id}`));
+    itemsCarrito.value = itemsCarrito.value.filter(
+      i => !clavesCompradas.has(`${i.tipo}:${i.id}`)
+    );
+  }
+
+  limpiarOperacionPendiente();
+  sessionStorage.removeItem('checkout_viajeros');
+  sessionStorage.removeItem('checkout_envio');
+  sessionStorage.removeItem('checkout_metodo');
+  sessionStorage.removeItem('checkout_forms_pago');
+  await cargarDesdeBackend();
+};
+
+const consultarPedido = async ({
+  ventaIdOverride = null,
+  iniciarPolling = false,
+  esPollingAutomatico = false,
+} = {}) => {
+  if (consultandoPedido.value) return;
+  const pendingGuardado = safeJsonParse(sessionStorage.getItem('checkout_pending_venta'), null);
+  const ventaIdRaw = ventaIdOverride
+    || route.query.venta_id
+    || resultadoPedido.value?.venta_id
+    || pendingGuardado?.venta_id;
+  const ventaId = Array.isArray(ventaIdRaw) ? ventaIdRaw[0] : ventaIdRaw;
+  if (!ventaId) return;
+
+  if (!esPollingAutomatico) {
+    detenerPolling();
+    pollingIntentos = 0;
+    pollingErroresConsecutivos = 0;
+    modalError.value = '';
+  }
+
+  consultandoPedido.value = true;
+  try {
+    const { data } = await axios.get(`api/venta/${encodeURIComponent(ventaId)}/estado/`);
+    const estado = data?.estado_pago;
+    resultadoPedido.value = {
+      ...data,
+      mensaje: MENSAJES_ESTADO[estado] || data?.mensaje || '',
+    };
+    modalEstadoAbierto.value = true;
+
+    if (estado === 'Pagado' || estado === 'Simulado') {
+      detenerPolling();
+      await limpiarCompraConfirmada();
+    } else if (estado === 'Fallido') {
+      detenerPolling();
+      limpiarOperacionPendiente();
+    } else if (estado === 'Revision' || estado === 'Reembolsado') {
+      detenerPolling();
+      limpiarOperacionPendiente();
+      await cargarDesdeBackend();
+    } else if (estado === 'Pendiente') {
+      pollingErroresConsecutivos = 0;
+      if ((iniciarPolling || esPollingAutomatico) && pollingIntentos < MAX_POLLING_INTENTOS) {
+        pollingIntentos += 1;
+        pollingActivo.value = true;
+        pollingTimer = setTimeout(() => {
+          consultarPedido({ ventaIdOverride: ventaId, esPollingAutomatico: true });
+        }, POLLING_INTERVALO_MS);
+      } else {
+        detenerPolling();
+      }
+    } else {
+      detenerPolling();
+    }
+  } catch (error) {
+    const msg = extraerMensajeError(
+      error,
+      'No se pudo consultar el pedido. Inicia sesión con la cuenta que lo creó.'
+    );
+    if (esPollingAutomatico) {
+      pollingErroresConsecutivos += 1;
+      modalError.value = msg;
+      if (pollingIntentos < MAX_POLLING_INTENTOS && pollingErroresConsecutivos < 3) {
+        pollingIntentos += 1;
+        pollingTimer = setTimeout(() => {
+          consultarPedido({ ventaIdOverride: ventaId, esPollingAutomatico: true });
+        }, POLLING_INTERVALO_MS);
+      } else {
+        detenerPolling();
+      }
+    } else if (modalEstadoAbierto.value) {
+      modalError.value = msg;
+    } else {
+      errorPago.value = msg;
+    }
+  } finally {
+    consultandoPedido.value = false;
+  }
+};
+
+const cancelarPedidoPendiente = async () => {
+  if (cancelandoPedido.value || !resultadoPedido.value?.venta_id) return;
+  detenerPolling();
+  cancelandoPedido.value = true;
+  modalError.value = '';
+  try {
+    await axios.post(`api/venta/${encodeURIComponent(resultadoPedido.value.venta_id)}/cancelar/`);
+    limpiarOperacionPendiente();
+    resultadoPedido.value = {
+      ...resultadoPedido.value,
+      estado: 'Cancelado',
+      estado_pago: 'Fallido',
+      checkout_url: null,
+      mensaje: 'Pedido cancelado; inventario y cupos liberados. Tu carrito sigue intacto.',
+    };
+  } catch (error) {
+    modalError.value = extraerMensajeError(
+      error,
+      'No se pudo cancelar el pedido. Consulta el estado del pago.'
+    );
+  } finally {
+    cancelandoPedido.value = false;
+  }
+};
+
+const reintentarPago = async () => {
+  detenerPolling();
+  limpiarOperacionPendiente();
+  modalError.value = '';
+  errorPago.value = '';
+  modalEstadoAbierto.value = false;
+  resultadoPedido.value = null;
+  if (route.query.venta_id || route.query.id) {
+    await router.replace('/pago');
+  }
+};
+
+const irAWompi = () => {
+  const url = resultadoPedido.value?.checkout_url;
+  if (redirigiendoWompi.value || !esUrlWompiSegura(url)) return;
+  redirigiendoWompi.value = true;
+  window.location.assign(url);
+};
+
+onMounted(async () => {
+  const pendingGuardado = safeJsonParse(sessionStorage.getItem('checkout_pending_venta'), null);
+  if (Array.isArray(pendingGuardado?.tipos)) {
+    tiposUltimaCompra.value = pendingGuardado.tipos;
+  }
+
+  const queryVentaId = Array.isArray(route.query.venta_id) ? route.query.venta_id[0] : route.query.venta_id;
+  if (queryVentaId) {
+    await consultarPedido({
+      ventaIdOverride: queryVentaId,
+      iniciarPolling: true,
+    });
+    return;
+  }
+
+  try {
+    const { data } = await axios.get('api/venta/pendiente/');
+    if (data?.venta_id && data?.estado_pago === 'Pendiente') {
+      resultadoPedido.value = {
+        ...data,
+        mensaje: MENSAJES_ESTADO.Pendiente,
+      };
+      modalEstadoAbierto.value = true;
+    }
+  } catch {
+    // Endpoint opcional: continuar normalmente si no existe o no hay pedido pendiente activo.
+  }
+});
+
+const huellaPedido = computed(() => JSON.stringify({
+  items: itemsSeleccionados.value.map(i => ({
+    id: i.id,
+    tipo: i.tipo,
+    cantidad: i.cantidad,
+    fecha_reserva: i.fecha_reserva ?? null,
+  })),
+  novedades: obtenerViajerosGuardados(),
+  ...(requiereEnvio.value ? { envio: envioNormalizado.value } : {}),
+}));
+
 const obtenerClaveOperacion = () => {
-    const actual = sessionStorage.getItem('checkout_operacion');
-    const guardada = actual ? JSON.parse(actual) : null;
-    if (guardada?.huella === huellaPedido.value) return guardada.clave;
-    const clave = crypto.randomUUID();
-    sessionStorage.setItem('checkout_operacion', JSON.stringify({huella: huellaPedido.value, clave}));
-    return clave;
+  const guardada = safeJsonParse(sessionStorage.getItem('checkout_operacion'), null);
+  if (guardada?.huella === huellaPedido.value && typeof guardada?.clave === 'string' && guardada.clave) {
+    return guardada.clave;
+  }
+  const clave = crypto.randomUUID();
+  sessionStorage.setItem('checkout_operacion', JSON.stringify({ huella: huellaPedido.value, clave }));
+  return clave;
 };
 
 // --- LÓGICA DE VALIDACIÓN ---
 const esEnvioValido = computed(() => {
-    // Si no requiere envío, siempre es válido (se salta la validación de dirección)
-    if (!requiereEnvio.value) return true;
-    
-    return envio.value.nombre.trim().length >= 3 &&
-           envio.value.telefono.trim().length >= 7 &&
-           envio.value.direccion.trim().length >= 5 &&
-           envio.value.ciudad !== '';
+  if (!requiereEnvio.value) return true;
+
+  return envio.value.nombre.trim().length >= 3 &&
+    envio.value.telefono.trim().length >= 7 &&
+    envio.value.direccion.trim().length >= 5 &&
+    envio.value.ciudad.trim().length >= 2;
 });
 
 const todoValido = computed(() => {
-    if (!esEnvioValido.value || itemsSeleccionados.value.length === 0) return false;
-    
-    // Validar solo los tours que el usuario ha SELECCIONADO para pagar ahora
-    const toursSinFecha = toursSeleccionados.value.filter(t => !t.fecha_reserva);
-    return toursSinFecha.length === 0;
+  if (!esEnvioValido.value || itemsSeleccionados.value.length === 0) return false;
+
+  const toursSinFecha = toursSeleccionados.value.filter(t => !t.fecha_reserva);
+  return toursSinFecha.length === 0;
 });
 
 // --- CLASES DINÁMICAS (Validación Visual) ---
 const getClassInput = (esValido) => {
-    if (!formTocado.value) {
-        return 'border-white/15 bg-white/8 text-white focus:border-emerald-500/60 focus:bg-white/10';
-    }
-    if (!esValido) {
-        return 'border-red-400 bg-red-900/20 text-white focus:border-red-500';
-    }
+  if (!formTocado.value) {
     return 'border-white/15 bg-white/8 text-white focus:border-emerald-500/60 focus:bg-white/10';
+  }
+  if (!esValido) {
+    return 'border-red-400 bg-red-900/20 text-white focus:border-red-500';
+  }
+  return 'border-white/15 bg-white/8 text-white focus:border-emerald-500/60 focus:bg-white/10';
 };
 
 // --- ACCIÓN PRINCIPAL ---
-const cargandoPago = ref(false);
-
 const confirmarYPagar = () => {
-    if (cargandoPago.value) return;
-    formTocado.value = true;
-    if (todoValido.value) {
-        // Verificar si el usuario ha marcado "No volver a mostrar" anteriormente
-        const skipModal = localStorage.getItem('omitirTerminosModal') === 'true';
-        
-        if (skipModal) {
-            finalizarProcesoDePago();
-        } else {
-            mostrarModalTerminos.value = true;
-        }
+  if (cargandoPago.value) return;
+  formTocado.value = true;
+  if (todoValido.value) {
+    const skipModal = localStorage.getItem('omitirTerminosModal') === 'true';
+
+    if (skipModal) {
+      finalizarProcesoDePago();
+    } else {
+      mostrarModalTerminos.value = true;
     }
+  }
 };
 
 const aceptarTerminosYProceder = () => {
-    // Si marcó la casilla, guardar preferencia en localStorage
-    if (omitirModalTerminos.value) {
-        localStorage.setItem('omitirTerminosModal', 'true');
-        haOmitidoTerminos.value = true;
-    }
-    mostrarModalTerminos.value = false;
-    finalizarProcesoDePago();
+  if (cargandoPago.value) return;
+  if (omitirModalTerminos.value) {
+    localStorage.setItem('omitirTerminosModal', 'true');
+    haOmitidoTerminos.value = true;
+  }
+  mostrarModalTerminos.value = false;
+  finalizarProcesoDePago();
 };
-
 
 const finalizarProcesoDePago = async () => {
-    if (cargandoPago.value) return;
-    errorPago.value = '';
-    cargandoPago.value = true;
-    try {
-        const payload = {
-            clave_operacion: obtenerClaveOperacion(),
-            novedades_turistas: JSON.parse(sessionStorage.getItem('checkout_viajeros') || '[]'),
-            items: itemsSeleccionados.value.map(i => ({
-                id: i.id,
-                tipo: i.tipo,
-                cantidad: i.cantidad,
-                fecha_reserva: i.fecha_reserva
-            }))
-        };
+  if (cargandoPago.value) return;
+  errorPago.value = '';
+  modalError.value = '';
+  cargandoPago.value = true;
 
-        const { data } = await axios.post('api/venta/procesar/', payload);
-        resultadoPedido.value = data;
-        
-        // Actualizar stock y ventas en el frontend para feedback inmediato (UX)
-        actualizarStockLocal(itemsSeleccionados.value);
+  const itemsComprados = itemsSeleccionados.value.map(i => ({
+    id: i.id,
+    tipo: i.tipo,
+    cantidad: i.cantidad,
+  }));
+  tiposUltimaCompra.value = [...new Set(itemsComprados.map(i => i.tipo))];
 
-        // Limpieza local de frontend
+  try {
+    const payload = {
+      clave_operacion: obtenerClaveOperacion(),
+      novedades_turistas: obtenerViajerosGuardados(),
+      items: itemsSeleccionados.value.map(i => ({
+        id: i.id,
+        tipo: i.tipo,
+        cantidad: i.cantidad,
+        fecha_reserva: i.fecha_reserva ?? null,
+      })),
+      ...(requiereEnvio.value ? { envio: envioNormalizado.value } : {}),
+    };
 
-        itemsCarrito.value = itemsCarrito.value.filter(i => !i.seleccionado);
-        sessionStorage.removeItem('checkout_operacion');
-        sessionStorage.removeItem('checkout_viajeros');
-        sessionStorage.removeItem('checkout_envio');
-        sessionStorage.removeItem('checkout_metodo');
-        sessionStorage.removeItem('checkout_forms_pago');
-        
-        // Mostrar modal de éxito
-        mostrarModalExito.value = true;
+    const { data } = await axios.post('api/venta/procesar/', payload);
+    const estado = data?.estado_pago;
+    resultadoPedido.value = {
+      ...data,
+      mensaje: data?.mensaje || MENSAJES_ESTADO[estado] || '',
+    };
 
-    } catch (error) {
-        console.error("Error al procesar el pago:", error);
-        errorPago.value = error.response?.data?.error || 'No se pudo registrar el pedido. Puedes reintentar.';
-    } finally {
-        cargandoPago.value = false;
+    if (estado === 'Pagado' || estado === 'Simulado') {
+      await limpiarCompraConfirmada(itemsComprados);
+      modalEstadoAbierto.value = true;
+    } else if (estado === 'Pendiente') {
+      sessionStorage.setItem('checkout_pending_venta', JSON.stringify({
+        venta_id: data.venta_id,
+        items: itemsComprados,
+        tipos: tiposUltimaCompra.value,
+      }));
+      modalEstadoAbierto.value = true;
+    } else if (estado === 'Fallido') {
+      limpiarOperacionPendiente();
+      resultadoPedido.value = {
+        ...data,
+        mensaje: MENSAJES_ESTADO.Fallido,
+      };
+      modalEstadoAbierto.value = true;
+    } else {
+      limpiarOperacionPendiente();
+      await cargarDesdeBackend();
+      modalEstadoAbierto.value = true;
     }
+  } catch (error) {
+    console.error('Error al procesar el pago:', error);
+    const rawVentaId = error?.response?.status === 400 ? error?.response?.data?.venta_id : null;
+    const ventaIdPendiente = Array.isArray(rawVentaId) ? rawVentaId[0] : rawVentaId;
+    if (ventaIdPendiente) {
+      sessionStorage.setItem('checkout_pending_venta', JSON.stringify({
+        venta_id: ventaIdPendiente,
+        items: itemsComprados,
+        tipos: tiposUltimaCompra.value,
+      }));
+      await consultarPedido({ ventaIdOverride: ventaIdPendiente, iniciarPolling: false });
+      modalError.value = extraerMensajeError(
+        error,
+        'Ya tienes un pedido pendiente de pago para esta compra.'
+      );
+    } else {
+      errorPago.value = extraerMensajeError(
+        error,
+        'No se pudo registrar el pedido. Puedes reintentar.'
+      );
+    }
+  } finally {
+    cargandoPago.value = false;
+  }
 };
 
-
-const volverInicio = () => {
-    mostrarModalExito.value = false;
-    router.push('/');
+const navegarDesdeModal = (ruta) => {
+  detenerPolling();
+  modalEstadoAbierto.value = false;
+  router.push(ruta);
 };
 
+const volverInicio = () => navegarDesdeModal('/');
+const irACarrito = () => navegarDesdeModal('/carrito');
+const irAReservas = () => navegarDesdeModal('/panel/reservas');
+const irAProductos = () => navegarDesdeModal(rolUsuario === 'agencia' ? '/panel/compras' : '/panel/mis-productos');
+const irACatalogo = () => navegarDesdeModal('/catalogo/tours');
 </script>
 
 <template>
@@ -301,8 +673,9 @@ const volverInicio = () => {
               <!-- Nombre -->
               <div class="sm:col-span-2">
                 <label class="block text-[11px] font-bold text-white/50 uppercase tracking-wider mb-2">Nombre Completo *</label>
-                <input type="text" v-model="envio.nombre" 
-                       :class="['w-full rounded-xl px-4 py-3 text-sm outline-none transition-all border ring-4 ring-transparent placeholder-white/30', getClassInput(envio.nombre.trim().length >= 3)]" 
+                <input type="text" v-model="envio.nombre" maxlength="150"
+                       :disabled="cargandoPago"
+                       :class="['w-full rounded-xl px-4 py-3 text-sm outline-none transition-all border ring-4 ring-transparent placeholder-white/30 disabled:opacity-50 disabled:cursor-not-allowed', getClassInput(envio.nombre.trim().length >= 3)]" 
                        placeholder="Ej: Juan Pérez">
                 <p v-if="formTocado && envio.nombre.trim().length < 3" class="text-red-400 text-xs mt-1 font-medium">Requerido</p>
               </div>
@@ -310,8 +683,9 @@ const volverInicio = () => {
               <!-- Teléfono -->
               <div>
                 <label class="block text-[11px] font-bold text-white/50 uppercase tracking-wider mb-2">Teléfono Celular *</label>
-                <input type="tel" v-model="envio.telefono" 
-                       :class="['w-full rounded-xl px-4 py-3 text-sm outline-none transition-all border ring-4 ring-transparent placeholder-white/30', getClassInput(envio.telefono.trim().length >= 7)]" 
+                <input type="tel" v-model="envio.telefono" maxlength="30"
+                       :disabled="cargandoPago"
+                       :class="['w-full rounded-xl px-4 py-3 text-sm outline-none transition-all border ring-4 ring-transparent placeholder-white/30 disabled:opacity-50 disabled:cursor-not-allowed', getClassInput(envio.telefono.trim().length >= 7)]" 
                        placeholder="Ej: 300 123 4567">
                 <p v-if="formTocado && envio.telefono.trim().length < 7" class="text-red-400 text-xs mt-1 font-medium">Requerido</p>
               </div>
@@ -321,7 +695,8 @@ const volverInicio = () => {
                 <label class="block text-[11px] font-bold text-white/50 uppercase tracking-wider mb-2">Ciudad *</label>
                 <div class="relative">
                     <select v-model="envio.ciudad" 
-                            :class="['w-full rounded-xl px-4 py-3 text-sm outline-none transition-all border ring-4 ring-transparent appearance-none cursor-pointer', getClassInput(envio.ciudad !== '')]">
+                            :disabled="cargandoPago"
+                            :class="['w-full rounded-xl px-4 py-3 text-sm outline-none transition-all border ring-4 ring-transparent appearance-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed', getClassInput(envio.ciudad.trim().length >= 2)]">
                         <option value="" disabled class="bg-[#0f2318] text-white">Selecciona tu ciudad</option>
                         <option value="Bogotá" class="bg-[#0f2318]">Bogotá D.C.</option>
                         <option value="Medellín" class="bg-[#0f2318]">Medellín</option>
@@ -335,14 +710,15 @@ const volverInicio = () => {
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
                     </div>
                 </div>
-                <p v-if="formTocado && envio.ciudad === ''" class="text-red-400 text-xs mt-1 font-medium">Seleccione una ciudad</p>
+                <p v-if="formTocado && envio.ciudad.trim().length < 2" class="text-red-400 text-xs mt-1 font-medium">Seleccione una ciudad</p>
               </div>
 
               <!-- Dirección -->
               <div class="sm:col-span-2">
                 <label class="block text-[11px] font-bold text-white/50 uppercase tracking-wider mb-2">Dirección *</label>
-                <input type="text" v-model="envio.direccion" 
-                       :class="['w-full rounded-xl px-4 py-3 text-sm outline-none transition-all border ring-4 ring-transparent placeholder-white/30', getClassInput(envio.direccion.trim().length >= 5)]" 
+                <input type="text" v-model="envio.direccion" maxlength="255"
+                       :disabled="cargandoPago"
+                       :class="['w-full rounded-xl px-4 py-3 text-sm outline-none transition-all border ring-4 ring-transparent placeholder-white/30 disabled:opacity-50 disabled:cursor-not-allowed', getClassInput(envio.direccion.trim().length >= 5)]" 
                        placeholder="Ej: Carrera 10 # 20 - 30">
                 <p v-if="formTocado && envio.direccion.trim().length < 5" class="text-red-400 text-xs mt-1 font-medium">Ingresa una dirección válida</p>
               </div>
@@ -350,8 +726,9 @@ const volverInicio = () => {
               <!-- Apto (Opcional) -->
               <div class="sm:col-span-2">
                 <label class="block text-[11px] font-bold text-white/50 uppercase tracking-wider mb-2">Apto / Torre / Barrio <span class="text-white/30 normal-case font-medium">(Opcional)</span></label>
-                <input type="text" v-model="envio.apto" 
-                       class="w-full rounded-xl px-4 py-3 text-sm outline-none transition-all border border-white/15 bg-white/8 text-white focus:border-emerald-500/60 focus:bg-white/10 placeholder-white/30" 
+                <input type="text" v-model="envio.apto" maxlength="120"
+                       :disabled="cargandoPago"
+                       class="w-full rounded-xl px-4 py-3 text-sm outline-none transition-all border border-white/15 bg-white/8 text-white focus:border-emerald-500/60 focus:bg-white/10 placeholder-white/30 disabled:opacity-50 disabled:cursor-not-allowed" 
                        placeholder="Datos adicionales">
               </div>
 
@@ -518,7 +895,10 @@ const volverInicio = () => {
             <div class="p-8 overflow-y-auto space-y-8 scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent">
                 
                 <p class="text-white/60 text-sm leading-relaxed">
-                    Antes de proceder con el pago, por favor lee detenidamente nuestras políticas de cancelación y devoluciones. Al continuar, aceptas los siguientes términos:
+                    Antes de proceder con el pago, por favor lee detenidamente nuestras políticas de cancelación y devoluciones. Al continuar, aceptas los
+                    <router-link to="/terminos" target="_blank" rel="noopener noreferrer" class="text-emerald-400 underline hover:text-emerald-300">Términos y Condiciones</router-link>
+                    y la
+                    <router-link to="/privacidad" target="_blank" rel="noopener noreferrer" class="text-emerald-400 underline hover:text-emerald-300">Política de Privacidad</router-link>:
                 </p>
 
                 <!-- Paquetes -->
@@ -532,21 +912,24 @@ const volverInicio = () => {
                         <ul class="space-y-2.5">
                             <li class="flex items-center gap-3 text-sm text-white/50">
                                 <div class="w-1.5 h-1.5 rounded-full bg-emerald-500"></div>
-                                <span class="flex-1"><strong class="text-white">Más de 30 días:</strong> Sin penalización (Reembolso 100%).</span>
+                                <span class="flex-1"><strong class="text-white">30 o más días antes:</strong> Reembolso del 100%.</span>
                             </li>
                             <li class="flex items-center gap-3 text-sm text-white/50">
                                 <div class="w-1.5 h-1.5 rounded-full bg-yellow-500"></div>
-                                <span class="flex-1"><strong class="text-white">29 a 15 días:</strong> Reembolso del 80% del valor pagado.</span>
+                                <span class="flex-1"><strong class="text-white">15 a 29 días antes:</strong> Reembolso del 80% del valor pagado.</span>
                             </li>
                             <li class="flex items-center gap-3 text-sm text-white/50">
                                 <div class="w-1.5 h-1.5 rounded-full bg-orange-500"></div>
-                                <span class="flex-1"><strong class="text-white">14 a 7 días:</strong> Reembolso del 40% del valor pagado.</span>
+                                <span class="flex-1"><strong class="text-white">7 a 14 días antes:</strong> Reembolso del 40% del valor pagado.</span>
                             </li>
                             <li class="flex items-center gap-3 text-sm text-white/50">
                                 <div class="w-1.5 h-1.5 rounded-full bg-red-500"></div>
-                                <span class="flex-1"><strong class="text-white">Menos de 3 días:</strong> No cuenta con reembolso.</span>
+                                <span class="flex-1"><strong class="text-white">Menos de 7 días (0 a 6 días):</strong> Sin reembolso (los cupos se liberan al cancelar).</span>
                             </li>
                         </ul>
+                        <p class="text-xs text-amber-300/90 pt-2 border-t border-white/10">
+                            Las devoluciones monetarias de pedidos pagados requieren conciliación con soporte (no son automáticas).
+                        </p>
                     </div>
                 </div>
 
@@ -559,12 +942,12 @@ const volverInicio = () => {
                     <div class="bg-white/5 border border-white/5 rounded-2xl p-5 space-y-3">
                         <ul class="space-y-4">
                             <li class="flex items-start gap-4">
-                                <svg class="w-5 h-5 text-emerald-500 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-                                <p class="text-sm text-white/50 leading-relaxed">Solo se permitirá la cancelación si el producto se encuentra en estado <span class="text-white font-bold">"Pendiente de empaque"</span>.</p>
+                                <svg class="w-5 h-5 text-emerald-500 mt-0.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+                                <p class="text-sm text-white/50 leading-relaxed">Solo se permite la cancelación sin costo si el producto está en estado <span class="text-white font-bold">"Pendiente de Empaque"</span> (sujeto a conciliación si ya fue cobrado).</p>
                             </li>
                             <li class="flex items-start gap-4">
-                                <svg class="w-5 h-5 text-orange-400 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
-                                <p class="text-sm text-white/50 leading-relaxed">En caso de estar <span class="text-white font-bold">"En tránsito"</span>, deberás esperar la entrega y tramitar una devolución asumiendo los costos de envío respectivos.</p>
+                                <svg class="w-5 h-5 text-orange-400 mt-0.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
+                                <p class="text-sm text-white/50 leading-relaxed">En estados <span class="text-white font-bold">"Enviado"</span>, <span class="text-white font-bold">"En Tránsito"</span> o <span class="text-white font-bold">"Llegó"</span>, deberás esperar la entrega para solicitar una devolución (derecho de retracto dentro de 5 días hábiles conforme a la Ley 1480 de 2011).</p>
                             </li>
                         </ul>
                     </div>
@@ -584,42 +967,154 @@ const volverInicio = () => {
                         class="flex-1 px-8 py-4 rounded-xl border border-white/10 text-white/60 font-bold hover:bg-white/5 hover:text-white transition-all order-2 sm:order-1">
                     Cancelar
                 </button>
-                <button @click="aceptarTerminosYProceder" 
-                        class="flex-1 px-8 py-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-black shadow-lg shadow-emerald-500/20 hover:scale-[1.02] active:scale-[0.98] transition-all order-1 sm:order-2">
-                    Aceptar y Registrar Pedido
+                <button @click="aceptarTerminosYProceder"
+                        :disabled="cargandoPago"
+                        class="flex-1 px-8 py-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-black shadow-lg shadow-emerald-500/20 hover:scale-[1.02] active:scale-[0.98] transition-all order-1 sm:order-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100">
+                    {{ cargandoPago ? 'Procesando...' : 'Aceptar y Registrar Pedido' }}
                 </button>
             </div>
             
         </div>
     </div>
 
-    <!-- MODAL DE ÉXITO -->
-    <div v-if="mostrarModalExito" class="fixed inset-0 z-[100] flex items-center justify-center p-4">
+    <!-- MODAL DE ESTADO DEL PEDIDO / PAGO -->
+    <div v-if="modalEstadoAbierto" class="fixed inset-0 z-[100] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="modal-estado-titulo">
         <!-- Overlay blur -->
         <div class="absolute inset-0 bg-[#0a1a0f]/80 backdrop-blur-sm transition-opacity"></div>
         
         <!-- Contenido Modal -->
-        <div class="relative bg-[#0f2318] border border-white/10 rounded-3xl shadow-2xl w-full max-w-sm p-8 text-center animate-fade-in-up">
-            <!-- Icono verde gigante radiante -->
-            <div class="mx-auto w-24 h-24 bg-emerald-500/20 rounded-full flex items-center justify-center mb-6 relative">
-                <div class="absolute inset-0 rounded-full border border-emerald-500/30 animate-ping"></div>
-                <svg class="w-12 h-12 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5">
+        <div class="relative z-10 bg-[#0f2318] border border-white/10 rounded-3xl shadow-2xl w-full max-w-md p-8 text-center animate-fade-in-up">
+            <!-- Icono por estado -->
+            <div :class="['mx-auto w-20 h-20 rounded-full flex items-center justify-center mb-5 relative', estadoModalConfig.iconoBg]">
+                <div v-if="resultadoPedido?.estado_pago === 'Pendiente'" class="absolute inset-0 rounded-full border border-amber-400/30 animate-ping"></div>
+                <svg v-if="resultadoPedido?.estado_pago === 'Pagado' || resultadoPedido?.estado_pago === 'Simulado'"
+                     :class="['w-10 h-10', estadoModalConfig.iconoText]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
                 </svg>
+                <svg v-else-if="resultadoPedido?.estado_pago === 'Pendiente'"
+                     :class="['w-10 h-10', estadoModalConfig.iconoText]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                <svg v-else-if="resultadoPedido?.estado_pago === 'Fallido'"
+                     :class="['w-10 h-10', estadoModalConfig.iconoText]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+                <svg v-else-if="resultadoPedido?.estado_pago === 'Revision'"
+                     :class="['w-10 h-10', estadoModalConfig.iconoText]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                </svg>
+                <svg v-else
+                     :class="['w-10 h-10', estadoModalConfig.iconoText]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
             </div>
-            
-            <h3 class="text-2xl font-black text-white mb-2">Pedido registrado</h3>
-            <p class="text-white/60 text-sm mb-8 leading-relaxed">
-                {{ resultadoPedido?.mensaje }} Total calculado: {{ formatPrecio(resultadoPedido?.total) }}
+
+            <!-- Badge de estado -->
+            <span :class="['inline-flex items-center px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider border mb-3', estadoModalConfig.badgeClass]">
+                {{ estadoModalConfig.badge }}
+            </span>
+
+            <h3 id="modal-estado-titulo" class="text-2xl font-black text-white mb-2">{{ estadoModalConfig.titulo }}</h3>
+            <p class="text-white/70 text-sm mb-4 leading-relaxed">
+                {{ resultadoPedido?.mensaje }}
             </p>
-            
-            <a v-if="resultadoPedido?.checkout_url" :href="resultadoPedido.checkout_url" class="block mb-4 rounded-xl bg-emerald-600 py-3 font-bold">Continuar en Wompi</a>
-            <button v-if="resultadoPedido?.estado_pago === 'Pendiente'" @click="cancelarPedidoPendiente" class="block w-full mb-4 text-white/60">Cancelar pedido pendiente</button>
-            <button v-if="resultadoPedido?.estado_pago === 'Pendiente'" @click="consultarPedido" class="block w-full mb-4 text-emerald-300">Consultar estado del pago</button>
-            <button @click="volverInicio"
-                    class="w-full bg-white/5 hover:bg-emerald-500/20 border border-white/10 hover:border-emerald-500/40 text-white py-4 rounded-xl font-bold transition-colors">
-                Volver al Incio
-            </button>
+
+            <!-- Detalle del pedido -->
+            <div class="bg-white/5 border border-white/10 rounded-2xl p-3.5 mb-5 text-xs text-white/75 space-y-1.5">
+                <div class="flex items-center justify-between">
+                    <span class="text-white/45">Pedido</span>
+                    <span class="font-bold text-white">#{{ resultadoPedido?.venta_id ?? '—' }}</span>
+                </div>
+                <div class="flex items-center justify-between">
+                    <span class="text-white/45">Total calculado</span>
+                    <span class="font-bold text-white">{{ formatPrecio(resultadoPedido?.total) }} {{ resultadoPedido?.moneda || 'COP' }}</span>
+                </div>
+                <div v-if="resultadoPedido?.estado_pago === 'Pendiente' && resultadoPedido?.vence_en" class="flex items-center justify-between">
+                    <span class="text-white/45">Vence en</span>
+                    <span class="font-semibold text-amber-200">{{ formatearFechaHoraColombia(resultadoPedido.vence_en) }}</span>
+                </div>
+            </div>
+
+            <!-- Estado de polling en retorno de Wompi -->
+            <p v-if="resultadoPedido?.estado_pago === 'Pendiente' && pollingActivo" class="text-xs text-amber-200/80 mb-4 flex items-center justify-center gap-2">
+                <svg class="animate-spin w-3.5 h-3.5" fill="none" viewBox="0 0 24 24">
+                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
+                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"/>
+                </svg>
+                Verificando confirmación automática con Wompi...
+            </p>
+
+            <!-- Error visible dentro del modal -->
+            <div v-if="modalError" role="alert" class="mb-4 rounded-xl bg-red-500/15 border border-red-400/30 px-4 py-3 text-xs text-red-200 font-medium text-left">
+                {{ modalError }}
+            </div>
+
+            <!-- Acciones según estado -->
+            <div class="space-y-3">
+                <template v-if="resultadoPedido?.estado_pago === 'Pendiente'">
+                    <button v-if="esUrlWompiSegura(resultadoPedido?.checkout_url)"
+                            type="button"
+                            @click="irAWompi"
+                            :disabled="redirigiendoWompi || consultandoPedido || cancelandoPedido"
+                            class="w-full rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white py-3.5 font-bold transition-all disabled:opacity-50 disabled:cursor-not-allowed">
+                        {{ redirigiendoWompi ? 'Redirigiendo a Wompi...' : 'Continuar en Wompi' }}
+                    </button>
+                    <button type="button"
+                            @click="consultarPedido()"
+                            :disabled="consultandoPedido || cancelandoPedido"
+                            class="w-full rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-emerald-200 py-3 font-bold text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+                        {{ consultandoPedido ? 'Consultando estado...' : 'Consultar estado ahora' }}
+                    </button>
+                    <button type="button"
+                            @click="cancelarPedidoPendiente"
+                            :disabled="consultandoPedido || cancelandoPedido"
+                            class="w-full rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-400/25 text-red-300 py-3 font-bold text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+                        {{ cancelandoPedido ? 'Cancelando pedido...' : 'Cancelar pedido pendiente' }}
+                    </button>
+                </template>
+
+                <template v-else-if="resultadoPedido?.estado_pago === 'Pagado' || resultadoPedido?.estado_pago === 'Simulado'">
+                    <button v-if="mostrarBotonReservas"
+                            type="button"
+                            @click="irAReservas"
+                            class="w-full rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white py-3.5 font-bold transition-all">
+                        Ver mis reservas
+                    </button>
+                    <button v-if="mostrarBotonProductos"
+                            type="button"
+                            @click="irAProductos"
+                            class="w-full rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white py-3.5 font-bold transition-colors">
+                        Ver mis productos
+                    </button>
+                </template>
+
+                <template v-else-if="resultadoPedido?.estado_pago === 'Fallido'">
+                    <button type="button"
+                            @click="reintentarPago"
+                            class="w-full rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white py-3.5 font-bold transition-all">
+                        Reintentar pago
+                    </button>
+                    <button type="button"
+                            @click="irACarrito"
+                            class="w-full rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white py-3.5 font-bold transition-colors">
+                        Volver al carrito
+                    </button>
+                </template>
+
+                <template v-else-if="resultadoPedido?.estado_pago === 'Reembolsado'">
+                    <button type="button"
+                            @click="irACatalogo"
+                            class="w-full rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white py-3.5 font-bold transition-colors">
+                        Ir al catálogo
+                    </button>
+                </template>
+
+                <button type="button"
+                        @click="volverInicio"
+                        class="w-full bg-white/5 hover:bg-emerald-500/20 border border-white/10 hover:border-emerald-500/40 text-white py-3.5 rounded-xl font-bold transition-colors">
+                    Volver al inicio
+                </button>
+            </div>
         </div>
     </div>
 

@@ -76,12 +76,16 @@ const deleteProducto = (id) => {
             </span>
             
             <div class="flex items-center gap-4 pr-16">
-                <div class="w-16 h-16 rounded-xl overflow-hidden border border-white/10 shadow-xl bg-emerald-500/10 flex-shrink-0 cursor-pointer group" @click="emit('verDetalles', prod)">
+                <button type="button" :aria-label="`Ver detalles de ${prod.nombre}`" class="w-16 h-16 rounded-xl overflow-hidden border border-white/10 shadow-xl bg-emerald-500/10 flex-shrink-0 cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400" @click="emit('verDetalles', prod)">
                     <img v-if="prod.imagen_producto && prod.imagen_producto.length > 0" :src="prod.imagen_producto[0].url" :alt="prod.nombre" class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110" />
                     <svg v-else class="w-full h-full p-4 text-emerald-500/30" fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
-                </div>
+                </button>
                 <div>
-                    <h3 class="font-black text-white text-sm leading-tight hover:text-emerald-400 line-clamp-2 cursor-pointer transition-colors" @click="emit('verDetalles', prod)">{{ prod.nombre }}</h3>
+                    <h3 class="font-black text-white text-sm leading-tight">
+                        <button type="button" @click="emit('verDetalles', prod)" class="text-left hover:text-emerald-400 line-clamp-2 cursor-pointer transition-colors focus-visible:outline-none focus-visible:underline">
+                            {{ prod.nombre }}
+                        </button>
+                    </h3>
                     <div class="flex flex-wrap items-center gap-2 mt-2">
                         <span class="font-black text-[9px] bg-white/5 text-white/40 border border-white/5 px-1.5 py-0.5 rounded uppercase tracking-widest">{{ prod.sku }}</span>
                         <span class="text-[10px] font-bold text-emerald-500/70">{{ prod.nombre_categoria }}</span>
@@ -105,11 +109,11 @@ const deleteProducto = (id) => {
             </div>
             
             <div class="flex gap-2 mt-2 pt-4 border-t border-white/5">
-                <button @click="emit('editar', prod)" class="flex-1 flex items-center justify-center gap-2 px-3 py-2.5 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all hover:bg-emerald-500/20 hover:text-emerald-300">
+                <button type="button" @click="emit('editar', prod)" class="flex-1 flex items-center justify-center gap-2 px-3 py-2.5 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all hover:bg-emerald-500/20 hover:text-emerald-300">
                     <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
                     Editar
                 </button>
-                <button @click="deleteProducto(prod.id)" class="flex-1 flex items-center justify-center gap-2 px-3 py-2.5 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all hover:bg-rose-500/20 hover:text-rose-300">
+                <button type="button" @click="deleteProducto(prod.id)" class="flex-1 flex items-center justify-center gap-2 px-3 py-2.5 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all hover:bg-rose-500/20 hover:text-rose-300">
                     <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
                     Eliminar
                 </button>
@@ -150,8 +154,10 @@ const deleteProducto = (id) => {
                         </div>
                     </div>
                     <div class="min-w-0 flex-1">
-                        <h3 class="font-black text-white text-sm cursor-pointer hover:text-emerald-400 transition-colors truncate" @click="emit('verDetalles', prod)">
-                            {{ prod.nombre }}
+                        <h3 class="font-black text-white text-sm truncate">
+                            <button type="button" @click="emit('verDetalles', prod)" class="text-left max-w-full truncate hover:text-emerald-400 transition-colors cursor-pointer focus-visible:outline-none focus-visible:underline">
+                                {{ prod.nombre }}
+                            </button>
                         </h3>
                         <div class="flex items-center gap-2 mt-1">
                             <span class="text-[10px] font-black text-emerald-500/60 uppercase tracking-widest">{{ prod.nombre_categoria || 'N/A' }}</span>
@@ -180,11 +186,11 @@ const deleteProducto = (id) => {
                 </span>
             </td>
             <td class="py-5">
-                <div class="flex items-center justify-center gap-1.5 opacity-40 group-hover:opacity-100 transition-opacity">
-                    <button @click="emit('editar', prod)" class="p-2 text-white/50 hover:text-emerald-400 hover:bg-emerald-500/10 rounded-xl transition-all border border-transparent hover:border-emerald-500/20" title="Editar Producto">
+                <div class="flex items-center justify-center gap-1.5 opacity-70 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
+                    <button type="button" aria-label="Editar producto" @click="emit('editar', prod)" class="p-2 text-white/50 hover:text-emerald-400 hover:bg-emerald-500/10 rounded-xl transition-all border border-transparent hover:border-emerald-500/20" title="Editar Producto">
                         <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
                     </button>
-                    <button @click="deleteProducto(prod.id)" class="p-2 text-white/50 hover:text-rose-400 hover:bg-rose-500/10 rounded-xl transition-all border border-transparent hover:border-rose-500/20" title="Eliminar Producto">
+                    <button type="button" aria-label="Eliminar producto" @click="deleteProducto(prod.id)" class="p-2 text-white/50 hover:text-rose-400 hover:bg-rose-500/10 rounded-xl transition-all border border-transparent hover:border-rose-500/20" title="Eliminar Producto">
                         <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
                     </button>
                 </div>

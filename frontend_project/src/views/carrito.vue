@@ -1,42 +1,69 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, ref, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useCarrito } from '@/composables/useCarrito';
 
 const router = useRouter();
 const {
     tours, productos, itemsCarrito,
-    itemsSeleccionados, todoSeleccionado, toursSeleccionados,
+    itemsSeleccionados, todoSeleccionado, toursSeleccionados, productosSeleccionados,
     subtotalTours, subtotalProductos, tarifaEcologica, totalFinal,
     eliminarItem, actualizarCantidad, actualizarFecha,
     toggleSeleccion, seleccionarTodos, deseleccionarTodos,
+    cargarDesdeBackend,
 } = useCarrito();
 
 import { useCatalogo } from '@/composables/useCatalogo';
 import { useNotificacion } from '@/composables/useNotificacion';
+import { hoyEnColombia, sumarDiasISO } from '@/utils/fechaColombia';
 
 const { obtenerCuposDisponibles } = useCatalogo();
 const { mostrarNotificacion } = useNotificacion();
 
-const fechaMinima = (() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 8); // Bloquea hoy + 7 días futuros = 8 días en total
-    return d.toISOString().split('T')[0];
-})();
+const fechaMinima = computed(() => sumarDiasISO(hoyEnColombia(), 7));
 
-const cuposStatus = ref({}); // { uuid: { cupos: number, cargando: boolean } }
+const cuposStatus = ref({}); // { uuid: { cupos: number | null, cargando: boolean } }
+
+onMounted(async () => {
+    if (localStorage.getItem('token')) {
+        await cargarDesdeBackend();
+    }
+});
+
+const fechaEfectivaTour = (tour) =>
+    tour.tipo_paquete === 'fijo'
+        ? (tour.fecha_reserva || tour.fecha_realizacion || null)
+        : (tour.fecha_reserva || null);
+
+const cuposDisponiblesTour = (item) =>
+    typeof cuposStatus.value[item.uuid]?.cupos === 'number'
+        ? cuposStatus.value[item.uuid].cupos
+        : (typeof item.stock === 'number' ? item.stock : null);
 
 const manejarCambioFecha = async (item, nuevaFecha) => {
-    actualizarFecha(item.uuid, nuevaFecha);
-    if (!nuevaFecha) {
+    const sync = await actualizarFecha(item.uuid, nuevaFecha);
+    if (!sync?.ok) {
+        mostrarNotificacion(sync?.error || 'No se pudo actualizar la fecha seleccionada.', 'error');
+        if (!sync?.fechaActual) {
+            if (cuposStatus.value[item.uuid]) delete cuposStatus.value[item.uuid];
+            return;
+        }
+    }
+
+    const fechaConsultar = sync?.fechaActual || nuevaFecha;
+    if (!fechaConsultar) {
         if (cuposStatus.value[item.uuid]) delete cuposStatus.value[item.uuid];
         return;
     }
-    
+
     cuposStatus.value[item.uuid] = { ...cuposStatus.value[item.uuid], cargando: true };
     try {
-        const res = await obtenerCuposDisponibles(item.id, nuevaFecha);
-        cuposStatus.value[item.uuid] = { cupos: res.cupos_disponibles, cargando: false };
+        const res = await obtenerCuposDisponibles(item.id, fechaConsultar);
+        if (res && typeof res.cupos_disponibles === 'number') {
+            cuposStatus.value[item.uuid] = { cupos: res.cupos_disponibles, cargando: false };
+        } else {
+            cuposStatus.value[item.uuid] = { cupos: null, cargando: false };
+        }
     } catch {
         cuposStatus.value[item.uuid] = { cupos: null, cargando: false };
     }
@@ -53,7 +80,7 @@ const totalUnidades = computed(() =>
 );
 
 const toursSeleccionadosSinFecha = computed(() => 
-    toursSeleccionados.value.filter(t => !t.fecha_reserva)
+    toursSeleccionados.value.filter(t => !fechaEfectivaTour(t))
 );
 
 const toggleTodos = () => {
@@ -66,33 +93,61 @@ const toggleTodos = () => {
 
 const irAPago = () => {
     // 1. Validar que todos los tours SELECCIONADOS tengan fecha elegida
-    const toursSinFecha = toursSeleccionados.value.filter(t => !t.fecha_reserva);
+    const toursSinFecha = toursSeleccionados.value.filter(t => !fechaEfectivaTour(t));
     if (toursSinFecha.length > 0) {
         mostrarNotificacion(`Debes elegir la fecha para: ${toursSinFecha[0].nombre}`, 'warning');
         return;
     }
 
-    // 2. Validar que la fecha sea al menos 7 días a futuro (por seguridad si se manipuló el input)
-    const hoyReferencia = new Date();
-    hoyReferencia.setDate(hoyReferencia.getDate() + 7);
-    hoyReferencia.setHours(0, 0, 0, 0);
+    // 2. Validar fechas según tipo de paquete en zona horaria Colombia y cupos disponibles
+    const hoy = hoyEnColombia();
+    const minFecha = fechaMinima.value;
 
     for (const tour of toursSeleccionados.value) {
-        const f = new Date(tour.fecha_reserva + 'T00:00:00');
-        if (f < hoyReferencia) {
-            mostrarNotificacion(`La fecha de '${tour.nombre}' debe ser al menos 7 días a futuro.`, 'warning');
+        if (tour.disponible === false) {
+            mostrarNotificacion(`El tour '${tour.nombre}' ya no está disponible.`, 'error');
             return;
         }
-        
-        // 3. Validar cupos si ya se cargaron (usando UUID para precisión)
-        const status = cuposStatus.value[tour.uuid];
-        if (status) {
-            if (status.cupos === 0) {
+
+        const fecha = fechaEfectivaTour(tour);
+        if (tour.tipo_paquete === 'flexible') {
+            if (!fecha || fecha < minFecha) {
+                mostrarNotificacion(`La fecha de '${tour.nombre}' debe ser al menos 7 días a futuro.`, 'warning');
+                return;
+            }
+        } else {
+            if (!fecha || fecha < hoy) {
+                mostrarNotificacion(`La fecha de salida de '${tour.nombre}' no es válida o ya pasó.`, 'warning');
+                return;
+            }
+        }
+
+        const cupos = cuposDisponiblesTour(tour);
+        if (cupos !== null) {
+            if (cupos <= 0) {
                 mostrarNotificacion(`No hay cupos disponibles para '${tour.nombre}' en la fecha seleccionada.`, 'error');
                 return;
             }
-            if (tour.cantidad > status.cupos) {
-                mostrarNotificacion(`No hay cupos suficientes para '${tour.nombre}'. Disponibles: ${status.cupos}, Pedidos: ${tour.cantidad}`, 'error');
+            if (tour.cantidad > cupos) {
+                mostrarNotificacion(`No hay cupos suficientes para '${tour.nombre}'. Disponibles: ${cupos}, Pedidos: ${tour.cantidad}`, 'error');
+                return;
+            }
+        }
+    }
+
+    // 3. Validar disponibilidad y stock de productos seleccionados
+    for (const prod of productosSeleccionados.value) {
+        if (prod.disponible === false) {
+            mostrarNotificacion(`El producto '${prod.nombre}' ya no está disponible.`, 'error');
+            return;
+        }
+        if (typeof prod.stock === 'number') {
+            if (prod.stock <= 0) {
+                mostrarNotificacion(`El producto '${prod.nombre}' está agotado.`, 'error');
+                return;
+            }
+            if (prod.cantidad > prod.stock) {
+                mostrarNotificacion(`Stock insuficiente para '${prod.nombre}'. Disponibles: ${prod.stock}, Pedidos: ${prod.cantidad}`, 'error');
                 return;
             }
         }
@@ -190,14 +245,18 @@ const irAPago = () => {
 
         <!-- ── Barra “Seleccionar todo” ────────────────────────────────────── -->
         <div class="lg:col-span-2 flex items-center justify-between bg-white/5 border border-white/10 rounded-2xl px-5 py-3.5">
-          <label class="flex items-center gap-3 cursor-pointer group select-none">
+          <div class="flex items-center gap-3 select-none">
             <button
+              type="button"
+              role="checkbox"
+              :aria-checked="todoSeleccionado ? 'true' : (itemsSeleccionados.length > 0 ? 'mixed' : 'false')"
+              aria-label="Seleccionar todos los ítems"
               @click="toggleTodos"
               :class="[
                 'w-5 h-5 rounded-md border-2 flex items-center justify-center flex-shrink-0 transition-all',
                 todoSeleccionado
                   ? 'bg-emerald-500 border-emerald-500'
-                  : 'bg-transparent border-white/30 group-hover:border-emerald-400'
+                  : 'bg-transparent border-white/30 hover:border-emerald-400'
               ]"
             >
               <svg v-if="todoSeleccionado" class="w-3 h-3 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="3">
@@ -208,10 +267,10 @@ const irAPago = () => {
                 <line x1="5" y1="12" x2="19" y2="12"/>
               </svg>
             </button>
-            <span class="text-white/70 text-sm font-semibold">
+            <button type="button" @click="toggleTodos" class="text-white/70 hover:text-white text-sm font-semibold">
               Seleccionar todo
-            </span>
-          </label>
+            </button>
+          </div>
           <span class="text-white/40 text-xs">
             <span class="text-emerald-300 font-bold">{{ itemsSeleccionados.length }}</span>
             de {{ itemsCarrito.length }} ítem{{ itemsCarrito.length !== 1 ? 's' : '' }} seleccionado{{ itemsSeleccionados.length !== 1 ? 's' : '' }}
@@ -251,6 +310,10 @@ const irAPago = () => {
                   <!-- Checkbox de selección -->
                   <div class="flex-shrink-0 self-center">
                     <button
+                      type="button"
+                      role="checkbox"
+                      :aria-checked="item.seleccionado ? 'true' : 'false'"
+                      :aria-label="`Seleccionar ${item.nombre || 'tour'}`"
                       @click="toggleSeleccion(item.uuid)"
                       :class="[
                         'w-5 h-5 rounded-md border-2 flex items-center justify-center transition-all',
@@ -318,9 +381,11 @@ const irAPago = () => {
                   <div class="flex flex-col items-end justify-between gap-2 flex-shrink-0">
                     <!-- Eliminar -->
                     <button
+                      type="button"
                       @click="eliminarItem(item.uuid)"
-                      class="w-7 h-7 rounded-full bg-red-500/10 hover:bg-red-500/20 flex items-center justify-center text-red-400 hover:text-red-300 transition-all opacity-0 group-hover:opacity-100"
+                      class="w-7 h-7 rounded-full bg-red-500/10 hover:bg-red-500/20 flex items-center justify-center text-red-400 hover:text-red-300 transition-all sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
                       title="Eliminar del carrito"
+                      :aria-label="`Eliminar ${item.nombre || 'tour'} del carrito`"
                     >
                       <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
@@ -331,6 +396,8 @@ const irAPago = () => {
                       <span class="text-white/30 text-[10px] uppercase tracking-wider">Acompañantes</span>
                       <div class="flex items-center gap-1 bg-white/8 border border-white/15 rounded-lg p-0.5">
                         <button
+                          type="button"
+                          :aria-label="`Reducir acompañantes de ${item.nombre || 'tour'}`"
                           @click="actualizarCantidad(item.uuid, item.cantidad - 1)"
                           class="w-7 h-7 rounded-md bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition-all"
                         >
@@ -338,11 +405,13 @@ const irAPago = () => {
                         </button>
                         <span class="w-8 text-center text-white font-black text-sm">{{ item.cantidad }}</span>
                         <button
+                          type="button"
+                          :aria-label="`Aumentar acompañantes de ${item.nombre || 'tour'}`"
                           @click="actualizarCantidad(item.uuid, item.cantidad + 1)"
-                          :disabled="(cuposStatus[item.uuid] && item.cantidad >= cuposStatus[item.uuid].cupos) || (!cuposStatus[item.uuid] && item.cantidad >= item.stock)"
+                          :disabled="item.disponible === false || (cuposDisponiblesTour(item) !== null && item.cantidad >= cuposDisponiblesTour(item))"
                           :class="[
                             'w-7 h-7 rounded-md flex items-center justify-center transition-all',
-                            ((cuposStatus[item.uuid] && item.cantidad >= cuposStatus[item.uuid].cupos) || (!cuposStatus[item.uuid] && item.cantidad >= item.stock))
+                            (item.disponible === false || (cuposDisponiblesTour(item) !== null && item.cantidad >= cuposDisponiblesTour(item)))
                               ? 'bg-white/5 opacity-30 cursor-not-allowed text-white/20'
                               : 'bg-white/10 hover:bg-white/20 text-white'
                           ]"
@@ -351,11 +420,11 @@ const irAPago = () => {
                         </button>
                       </div>
                       <!-- Advertencia -->
-                      <p v-if="cuposStatus[item.uuid] && item.cantidad > cuposStatus[item.uuid].cupos" class="text-[9px] text-red-400 font-bold mt-1 text-right">
-                        Excede cupos (máx: {{ cuposStatus[item.uuid].cupos }})
+                      <p v-if="item.disponible === false" class="text-[9px] text-red-400 font-bold mt-1 text-right">
+                        Paquete no disponible
                       </p>
-                      <p v-else-if="!cuposStatus[item.uuid] && item.cantidad > item.stock" class="text-[9px] text-amber-400 font-bold mt-1 text-right">
-                        Excede capacidad (máx: {{ item.stock }})
+                      <p v-else-if="cuposDisponiblesTour(item) !== null && item.cantidad > cuposDisponiblesTour(item)" class="text-[9px] text-red-400 font-bold mt-1 text-right">
+                        Excede cupos (máx: {{ cuposDisponiblesTour(item) }})
                       </p>
                       <!-- Total item -->
                       <p class="text-emerald-300 font-black text-sm">{{ formatPrecio(Number(item.precio) * item.cantidad) }}</p>
@@ -396,6 +465,10 @@ const irAPago = () => {
                   <!-- Checkbox de selección -->
                   <div class="flex-shrink-0 self-center">
                     <button
+                      type="button"
+                      role="checkbox"
+                      :aria-checked="item.seleccionado ? 'true' : 'false'"
+                      :aria-label="`Seleccionar ${item.nombre || 'producto'}`"
                       @click="toggleSeleccion(item.uuid)"
                       :class="[
                         'w-5 h-5 rounded-md border-2 flex items-center justify-center transition-all',
@@ -428,9 +501,11 @@ const irAPago = () => {
                   <div class="flex flex-col items-end justify-between gap-2 flex-shrink-0">
                     <!-- Eliminar -->
                     <button
+                      type="button"
                       @click="eliminarItem(item.uuid)"
-                      class="w-7 h-7 rounded-full bg-red-500/10 hover:bg-red-500/20 flex items-center justify-center text-red-400 hover:text-red-300 transition-all opacity-0 group-hover:opacity-100"
+                      class="w-7 h-7 rounded-full bg-red-500/10 hover:bg-red-500/20 flex items-center justify-center text-red-400 hover:text-red-300 transition-all sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
                       title="Eliminar del carrito"
+                      :aria-label="`Eliminar ${item.nombre || 'producto'} del carrito`"
                     >
                       <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
@@ -441,6 +516,8 @@ const irAPago = () => {
                       <span class="text-white/30 text-[10px] uppercase tracking-wider">Cantidad</span>
                       <div class="flex items-center gap-1 bg-white/8 border border-white/15 rounded-lg p-0.5">
                         <button
+                          type="button"
+                          :aria-label="`Reducir cantidad de ${item.nombre || 'producto'}`"
                           @click="actualizarCantidad(item.uuid, item.cantidad - 1)"
                           class="w-7 h-7 rounded-md bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition-all"
                         >
@@ -448,11 +525,13 @@ const irAPago = () => {
                         </button>
                         <span class="w-8 text-center text-white font-black text-sm">{{ item.cantidad }}</span>
                         <button
+                          type="button"
+                          :aria-label="`Aumentar cantidad de ${item.nombre || 'producto'}`"
                           @click="actualizarCantidad(item.uuid, item.cantidad + 1)"
-                          :disabled="item.cantidad >= item.stock"
+                          :disabled="item.disponible === false || (typeof item.stock === 'number' && item.cantidad >= item.stock)"
                           :class="[
                             'w-7 h-7 rounded-md flex items-center justify-center transition-all',
-                            item.cantidad >= item.stock
+                            (item.disponible === false || (typeof item.stock === 'number' && item.cantidad >= item.stock))
                               ? 'bg-white/5 opacity-30 cursor-not-allowed text-white/20'
                               : 'bg-white/10 hover:bg-white/20 text-white'
                           ]"
@@ -461,7 +540,10 @@ const irAPago = () => {
                         </button>
                       </div>
                       <!-- Advertencia -->
-                      <p v-if="item.cantidad > item.stock" class="text-[9px] text-red-400 font-bold mt-1 text-right">
+                      <p v-if="item.disponible === false" class="text-[9px] text-red-400 font-bold mt-1 text-right">
+                        Producto no disponible
+                      </p>
+                      <p v-else-if="typeof item.stock === 'number' && item.cantidad > item.stock" class="text-[9px] text-red-400 font-bold mt-1 text-right">
                         Sin stock suficiente (máx: {{ item.stock }})
                       </p>
                       <!-- Total item -->
@@ -569,7 +651,10 @@ const irAPago = () => {
                   <svg class="w-4 h-4 text-emerald-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/>
                   </svg>
-                  <span class="text-xs">Cancelación flexible hasta 24h antes</span>
+                  <span class="text-xs">
+                    Tours: reembolso hasta 100% ≥30 días · Productos: gratis antes de despacho ·
+                    <router-link to="/terminos" class="underline text-emerald-400 hover:text-emerald-300">Ver política</router-link>
+                  </span>
                 </div>
                 <div class="flex items-center gap-2.5 text-white/40">
                   <svg class="w-4 h-4 text-emerald-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">

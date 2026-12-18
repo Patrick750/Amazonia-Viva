@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { useCatalogo } from '@/composables/useCatalogo';
 import { useNotificacion } from '@/composables/useNotificacion';
 import clienteAxios from '@/api/axios';
+import { hoyEnColombia, sumarDiasISO } from '@/utils/fechaColombia';
 
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -34,26 +35,48 @@ let tooltipTimeout = null;
 const fechaElegida = ref('');
 const cuposDisponibles = ref(null);
 const cargandoCupos = ref(false);
+const errorCupos = ref('');
 
-const hoy = new Date().toISOString().split('T')[0];
+const hoy = hoyEnColombia();
+const fechaMinima = computed(() => sumarDiasISO(hoyEnColombia(), 7));
+const esFlexible = computed(() => tour.value?.tipo_paquete === 'flexible');
+const fechaFijaVencida = computed(() =>
+    tour.value?.tipo_paquete === 'fijo'
+    && Boolean(tour.value?.fecha_realizacion)
+    && tour.value.fecha_realizacion < hoyEnColombia()
+);
+const fechaFlexibleInvalida = computed(() =>
+    esFlexible.value && Boolean(fechaElegida.value) && fechaElegida.value < fechaMinima.value
+);
 
 const consultarCupos = async (fecha) => {
     if (!tour.value) return;
     cargandoCupos.value = true;
+    errorCupos.value = '';
     try {
         const params = fecha ? `?fecha=${fecha}` : '';
         const { data } = await clienteAxios.get(`api/cupos/${tour.value.id}/${params}`);
         cuposDisponibles.value = data.cupos_disponibles;
     } catch (e) {
         cuposDisponibles.value = null;
+        errorCupos.value = 'No se pudieron verificar los cupos.';
     } finally {
         cargandoCupos.value = false;
     }
 };
 
 watch(fechaElegida, (nuevaFecha) => {
-    if (nuevaFecha) consultarCupos(nuevaFecha);
-    else cuposDisponibles.value = null;
+    if (!nuevaFecha) {
+        cuposDisponibles.value = null;
+        errorCupos.value = '';
+        return;
+    }
+    if (esFlexible.value && nuevaFecha < fechaMinima.value) {
+        cuposDisponibles.value = null;
+        errorCupos.value = '';
+        return;
+    }
+    consultarCupos(nuevaFecha);
 });
 
 const sinCupos = computed(() => cuposDisponibles.value !== null && cuposDisponibles.value === 0);
@@ -213,19 +236,41 @@ const handleAccion = async (tipo, event) => {
     const token = localStorage.getItem('token');
     if (!token) {
         mostrarNotificacion('Inicia sesión para realizar esta acción.', 'warning');
-        router.push('/auth/login');
+        router.push({ path: '/auth/login', query: { redirect: route.fullPath } });
         return;
     }
 
     if (tipo === 'carrito') {
+        if (fechaFijaVencida.value) {
+            mostrarNotificacion('La fecha de este paquete ya venció.', 'error');
+            return;
+        }
+        if (esFlexible.value) {
+            if (!fechaElegida.value) {
+                mostrarNotificacion('Selecciona una fecha de salida (mínimo 7 días de anticipación).', 'warning');
+                return;
+            }
+            if (fechaElegida.value < fechaMinima.value) {
+                mostrarNotificacion('La fecha debe tener al menos 7 días de anticipación.', 'warning');
+                return;
+            }
+        }
+        if (cargandoCupos.value) {
+            mostrarNotificacion('Espera un momento mientras verificamos los cupos.', 'warning');
+            return;
+        }
+        if (errorCupos.value) {
+            mostrarNotificacion(errorCupos.value, 'error');
+            return;
+        }
         // Validar cupos
         if (cuposDisponibles.value !== null && cuposDisponibles.value <= 0) {
             mostrarNotificacion('No hay cupos disponibles para la fecha seleccionada.', 'error');
             return;
         }
-        const fechaParaCarrito = tour.value.tipo_paquete === 'fijo' 
-            ? tour.value.fecha_realizacion 
-            : null;
+        const fechaParaCarrito = tour.value.tipo_paquete === 'fijo'
+            ? tour.value.fecha_realizacion
+            : fechaElegida.value;
 
         await agregarAlCarrito(
             tour.value.id,
@@ -238,6 +283,7 @@ const handleAccion = async (tipo, event) => {
                 fecha_reserva: fechaParaCarrito,
                 tipo_paquete: tour.value.tipo_paquete,
                 fecha_realizacion: tour.value.fecha_realizacion,
+                stock: cuposDisponibles.value ?? tour.value.capacidad ?? null,
             }
         );
     } else if (tipo === 'favorito') {
@@ -337,17 +383,21 @@ const fichaDeActividad = (actividadId) =>
                             
                             <!-- Controles del Carrusel -->
                             <template v-if="imagenes.length > 1">
-                                <button 
+                                <button
+                                    type="button"
+                                    aria-label="Imagen anterior"
                                     @click="anteriorImagen"
-                                    class="absolute left-4 top-1/2 -translate-y-1/2 p-3 rounded-full bg-white/80 hover:bg-white text-emerald-600 shadow-lg opacity-0 group-hover/carousel:opacity-100 transition-all z-10"
+                                    class="absolute left-4 top-1/2 -translate-y-1/2 p-3 rounded-full bg-white/80 hover:bg-white text-emerald-600 shadow-lg sm:opacity-0 sm:group-hover/carousel:opacity-100 focus-visible:opacity-100 transition-all z-10"
                                 >
                                     <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
                                     </svg>
                                 </button>
-                                <button 
+                                <button
+                                    type="button"
+                                    aria-label="Imagen siguiente"
                                     @click="siguienteImagen"
-                                    class="absolute right-4 top-1/2 -translate-y-1/2 p-3 rounded-full bg-white/80 hover:bg-white text-emerald-600 shadow-lg opacity-0 group-hover/carousel:opacity-100 transition-all z-10"
+                                    class="absolute right-4 top-1/2 -translate-y-1/2 p-3 rounded-full bg-white/80 hover:bg-white text-emerald-600 shadow-lg sm:opacity-0 sm:group-hover/carousel:opacity-100 focus-visible:opacity-100 transition-all z-10"
                                 >
                                     <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
@@ -632,7 +682,7 @@ const fichaDeActividad = (actividadId) =>
                             </div>
 
                             <!-- Badge tipo de paquete -->
-                            <div class="mb-5">
+                            <div class="mb-5 space-y-4">
                                 <!-- PAQUETE FIJO -->
                                 <div v-if="tour.tipo_paquete === 'fijo'" class="p-4 rounded-2xl bg-blue-50 border-2 border-blue-100 space-y-3">
                                     <div class="flex items-center gap-2">
@@ -644,8 +694,11 @@ const fichaDeActividad = (actividadId) =>
                                             <p class="text-sm font-bold text-blue-800">{{ formatFechaLarga(tour.fecha_realizacion) }}</p>
                                         </div>
                                     </div>
+                                    <p v-if="fechaFijaVencida" class="text-xs font-semibold text-red-600">
+                                        La fecha de este paquete ya venció.
+                                    </p>
                                     <!-- Cupos fijo -->
-                                    <div v-if="cuposDisponibles !== null" class="flex items-center gap-2">
+                                    <div v-else-if="cuposDisponibles !== null" class="flex items-center gap-2">
                                         <div :class="['flex-1 flex items-center gap-2 px-3 py-2 rounded-xl font-semibold text-xs',
                                             sinCupos ? 'bg-red-100 text-red-700' : pocoCupos ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700']">
                                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
@@ -658,18 +711,61 @@ const fichaDeActividad = (actividadId) =>
                                         <svg class="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"/></svg>
                                         Verificando cupos...
                                     </div>
+                                    <p v-else-if="errorCupos" class="text-xs font-semibold text-red-600">
+                                        {{ errorCupos }}
+                                    </p>
+                                </div>
+
+                                <!-- PAQUETE FLEXIBLE -->
+                                <div v-else-if="tour.tipo_paquete === 'flexible'" class="p-4 rounded-2xl bg-emerald-50 border-2 border-emerald-100 space-y-3">
+                                    <div class="flex items-center gap-2">
+                                        <div class="p-2 bg-emerald-100 rounded-xl text-emerald-600">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+                                        </div>
+                                        <div>
+                                            <p class="text-[10px] text-emerald-600 font-bold uppercase tracking-widest">Fecha del tour (Flexible)</p>
+                                            <p class="text-xs text-emerald-800 font-medium">Disponible desde el {{ formatFechaLarga(fechaMinima) }} (mín. 7 días)</p>
+                                        </div>
+                                    </div>
+                                    <input
+                                        type="date"
+                                        v-model="fechaElegida"
+                                        :min="fechaMinima"
+                                        aria-label="Fecha del tour"
+                                        class="w-full rounded-xl border border-emerald-200 bg-white px-3 py-2 text-sm font-semibold text-gray-800 focus:border-emerald-500 focus:outline-none"
+                                    />
+                                    <p v-if="fechaFlexibleInvalida" class="text-xs font-semibold text-red-600">
+                                        Debes elegir una fecha con al menos 7 días de anticipación.
+                                    </p>
+                                    <div v-else-if="cargandoCupos" class="text-xs text-emerald-700 flex items-center gap-1.5">
+                                        <svg class="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"/></svg>
+                                        Verificando cupos...
+                                    </div>
+                                    <div v-else-if="errorCupos" class="text-xs font-semibold text-red-600">
+                                        {{ errorCupos }}
+                                    </div>
+                                    <div v-else-if="cuposDisponibles !== null" class="flex items-center gap-2">
+                                        <div :class="['flex-1 flex items-center gap-2 px-3 py-2 rounded-xl font-semibold text-xs',
+                                            sinCupos ? 'bg-red-100 text-red-700' : pocoCupos ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700']">
+                                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                                            <span v-if="sinCupos">¡No hay cupos disponibles!</span>
+                                            <span v-else-if="pocoCupos">¡Últimos {{ cuposDisponibles }} cupos!</span>
+                                            <span v-else>{{ cuposDisponibles }} cupos disponibles</span>
+                                        </div>
+                                    </div>
                                 </div>
 
                                 <button 
                                     @click="handleAccion('carrito', $event)"
                                     class="w-full flex items-center justify-center gap-2 px-8 py-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl font-bold text-lg shadow-lg shadow-emerald-200 hover:scale-[1.02] active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:scale-100"
                                     :class="{ 'opacity-50 grayscale cursor-not-allowed': rol === 'proveedor' || rol === 'agencia' }"
-                                    :disabled="sinCupos"
+                                    :disabled="sinCupos || cargandoCupos || fechaFijaVencida || fechaFlexibleInvalida"
                                 >
                                     <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z" />
                                     </svg>
-                                    <span v-if="sinCupos">Sin cupos disponibles</span>
+                                    <span v-if="fechaFijaVencida">Fecha vencida</span>
+                                    <span v-else-if="sinCupos">Sin cupos disponibles</span>
                                     <span v-else>Agregar al carrito</span>
                                 </button>
                                 
@@ -693,7 +789,10 @@ const fichaDeActividad = (actividadId) =>
                                             <path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd" />
                                         </svg>
                                     </div>
-                                    <span class="font-medium">Cancelación gratuita (24h)</span>
+                                    <span class="font-medium">
+                                        Reembolso hasta 100% cancelando ≥30 días antes ·
+                                        <router-link to="/terminos" class="underline text-emerald-700 hover:text-emerald-900">Ver política</router-link>
+                                    </span>
                                 </div>
                                 <div class="flex items-center gap-3 text-sm text-gray-600">
                                     <div class="bg-emerald-100 p-1 rounded-full text-emerald-600">
@@ -701,7 +800,7 @@ const fichaDeActividad = (actividadId) =>
                                             <path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd" />
                                         </svg>
                                     </div>
-                                    <span class="font-medium">Confirmación instantánea</span>
+                                    <span class="font-medium">Confirmación sujeta a pago verificado</span>
                                 </div>
                                 <div class="flex items-center gap-3 text-sm text-gray-600">
                                     <div class="bg-emerald-100 p-1 rounded-full text-emerald-600">

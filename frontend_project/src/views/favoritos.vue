@@ -211,10 +211,12 @@ onMounted(cargarFavoritos);
                 </div>
                 <!-- Botón eliminar -->
                 <button
+                  type="button"
                   @click.stop="eliminarFavorito(item.id)"
                   :disabled="eliminando === item.id"
-                  class="absolute top-3 right-3 w-8 h-8 bg-black/50 backdrop-blur rounded-full flex items-center justify-center text-white/60 hover:text-red-400 hover:bg-red-500/20 transition-all opacity-0 group-hover:opacity-100"
+                  class="absolute top-3 right-3 w-8 h-8 bg-black/50 backdrop-blur rounded-full flex items-center justify-center text-white/60 hover:text-red-400 hover:bg-red-500/20 transition-all sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
                   title="Eliminar de favoritos"
+                  :aria-label="`Eliminar ${item.nombre || 'elemento'} de favoritos`"
                 >
                   <svg v-if="eliminando !== item.id" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
                   <svg v-else class="w-4 h-4 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
@@ -295,10 +297,12 @@ onMounted(cargarFavoritos);
                   <span class="bg-teal-600/90 backdrop-blur text-white text-xs font-bold px-3 py-1 rounded-full">{{ item.badge }}</span>
                 </div>
                 <button
+                  type="button"
                   @click.stop="eliminarFavorito(item.id)"
                   :disabled="eliminando === item.id"
-                  class="absolute top-3 right-3 w-8 h-8 bg-black/50 backdrop-blur rounded-full flex items-center justify-center text-white/60 hover:text-red-400 hover:bg-red-500/20 transition-all opacity-0 group-hover:opacity-100"
+                  class="absolute top-3 right-3 w-8 h-8 bg-black/50 backdrop-blur rounded-full flex items-center justify-center text-white/60 hover:text-red-400 hover:bg-red-500/20 transition-all sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
                   title="Eliminar de favoritos"
+                  :aria-label="`Eliminar ${item.nombre || 'elemento'} de favoritos`"
                 >
                   <svg v-if="eliminando !== item.id" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
                   <svg v-else class="w-4 h-4 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>

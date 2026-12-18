@@ -54,12 +54,16 @@ const handleAccion = async (tipo, event) => {
     const token = localStorage.getItem('token');
     if (!token) {
         mostrarNotificacion('Inicia sesión para realizar esta acción.', 'warning');
-        router.push('/auth/login');
+        router.push({ path: '/auth/login', query: { redirect: route.fullPath } });
         return;
     }
 
     if (tipo === 'carrito') {
-        agregarAlCarrito(
+        if (producto.value.stock <= 0) {
+            mostrarNotificacion('Este producto está agotado temporalmente.', 'error');
+            return;
+        }
+        await agregarAlCarrito(
             producto.value.id,
             producto.value.precio,
             'producto',
@@ -67,6 +71,7 @@ const handleAccion = async (tipo, event) => {
                 nombre: producto.value.nombre,
                 imagen: imagenPrincipal.value || null,
                 subtitulo: producto.value.nombre_categoria || '',
+                stock: producto.value.stock,
             }
         );
     } else if (tipo === 'favorito') {
@@ -185,17 +190,21 @@ const getCaracteristica = (claveBuscada) => {
                             
                             <!-- Controles del Carrusel -->
                             <template v-if="imagenesObj.length > 1">
-                                <button 
+                                <button
+                                    type="button"
+                                    aria-label="Imagen anterior"
                                     @click="anteriorImagen"
-                                    class="absolute left-4 top-1/2 -translate-y-1/2 p-3 rounded-full bg-white/80 hover:bg-white text-teal-600 shadow-lg opacity-0 group-hover/carousel:opacity-100 transition-all z-10"
+                                    class="absolute left-4 top-1/2 -translate-y-1/2 p-3 rounded-full bg-white/80 hover:bg-white text-teal-600 shadow-lg sm:opacity-0 sm:group-hover/carousel:opacity-100 focus-visible:opacity-100 transition-all z-10"
                                 >
                                     <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
                                     </svg>
                                 </button>
-                                <button 
+                                <button
+                                    type="button"
+                                    aria-label="Imagen siguiente"
                                     @click="siguienteImagen"
-                                    class="absolute right-4 top-1/2 -translate-y-1/2 p-3 rounded-full bg-white/80 hover:bg-white text-teal-600 shadow-lg opacity-0 group-hover/carousel:opacity-100 transition-all z-10"
+                                    class="absolute right-4 top-1/2 -translate-y-1/2 p-3 rounded-full bg-white/80 hover:bg-white text-teal-600 shadow-lg sm:opacity-0 sm:group-hover/carousel:opacity-100 focus-visible:opacity-100 transition-all z-10"
                                 >
                                     <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />

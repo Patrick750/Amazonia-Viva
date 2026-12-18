@@ -1,17 +1,18 @@
 from django.urls import path
-from rest_framework_simplejwt.views import TokenRefreshView
 from . import views, vistas_reportes, vistas_liquidacion
 from .views import (
-    RegistroAgencia, RegistroProveedor, VerificarEmail, RegistroTurista, 
-    Login, Logout, Actividades, NewPack, UpdatePack, PaquetesTuristicos, 
+    RegistroAgencia, RegistroProveedor, VerificarEmail, RegistroTurista,
+    ConfirmarVerificacionEmailView, ReenviarVerificacionEmailView,
+    SolicitarRecuperacionPasswordView, ConfirmarRecuperacionPasswordView,
+    Login, Logout, RefreshTokenView, Actividades, NewPack, UpdatePack, PaquetesTuristicos, 
     DeletePack, CatalogoTours, CatalogoProductos, CategoriaPaqueteListView,
     CategoriaProductoListView, FavoritoView, CarritoView, DetalleTourPublico,
     DetalleProductoPublico, UserStatsView, PerfilView, PerfilFotoView,
-    VerificarCredenciales, ConfirmarPasswordView, PerfilPublicoView, ProcesarPagoView,
+    ConfigLegalView, ConfirmarPasswordView, PerfilPublicoView, ProcesarPagoView,
     CuposDisponiblesView, MisReservasView, CancelarReservaView, DashboardKPIsView,
     CargaMasivaPaquetesAPIView, EstandarPaquetesView
 )
-from .vistas_pagos import WompiWebhookView, EstadoPedidoView, CancelarPedidoPendienteView
+from .vistas_pagos import WompiWebhookView, EstadoPedidoView, CancelarPedidoPendienteView, PedidoPendienteActivoView
 from .views_productos import ProductosAPIView, ProductoDetalleAPIView, CargaMasivaProductosAPIView
 from .vistas_experiencias import (
     ExperienciasDashboardView, SubirEvidenciaView, DetalleFeedbackView,
@@ -24,17 +25,23 @@ from .vistas_recorridos import (
 )
 
 urlpatterns = [
+    path('venta/pendiente/', PedidoPendienteActivoView.as_view(), name='pedido_pendiente_activo'),
     path('venta/<int:pk>/cancelar/', CancelarPedidoPendienteView.as_view(), name='cancelar_pedido_pendiente'),
     path('pagos/wompi/webhook/', WompiWebhookView.as_view(), name='wompi_webhook'),
     path('venta/<int:pk>/estado/', EstadoPedidoView.as_view(), name='estado_pedido'),
-    path('token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
+    path('token/refresh/', RefreshTokenView.as_view(), name='token_refresh'),
     path("turista/experiencias/", MisExperienciasTuristaView.as_view(), name='mis_experiencias_turista'),
     path('signup/agencia/', RegistroAgencia.as_view(), name='signup_agencia'),
     path('signup/proveedor/', RegistroProveedor.as_view(), name='signup_proveedor'),
     path('signup/turista/', RegistroTurista.as_view(), name='signup_turista'),
     path('verificaremail/', VerificarEmail.as_view(), name='verificar_email'),
+    path('auth/verificar-email/', ConfirmarVerificacionEmailView.as_view(), name='auth_verificar_email'),
+    path('auth/reenviar-verificacion/', ReenviarVerificacionEmailView.as_view(), name='auth_reenviar_verificacion'),
+    path('auth/password-reset/', SolicitarRecuperacionPasswordView.as_view(), name='auth_password_reset'),
+    path('auth/password-reset/confirm/', ConfirmarRecuperacionPasswordView.as_view(), name='auth_password_reset_confirm'),
     path('login/', Login.as_view(), name='auth_login'),
     path("logout/", Logout.as_view(), name="logout"),
+    path("config/legal/", ConfigLegalView.as_view(), name="config_legal"),
     path("actividades/", Actividades.as_view(), name="actividades"),
     path("estandar-paquetes/", EstandarPaquetesView.as_view(), name="estandar_paquetes"),
     path("createnewpack/", NewPack.as_view(), name="createnewpack"),
@@ -61,7 +68,6 @@ urlpatterns = [
     path("perfil/", PerfilView.as_view(), name="perfil_usuario"),
     path("perfil/foto/", PerfilFotoView.as_view(), name="perfil_foto"),
     path("perfil/publico/<int:id>/", PerfilPublicoView.as_view(), name="perfil_publico_api"),
-    path("verificar-credenciales/", VerificarCredenciales.as_view(), name="verificar_credenciales"),
     path("confirmar-password/", ConfirmarPasswordView.as_view(), name="confirmar_password"),
     path("venta/procesar/", ProcesarPagoView.as_view(), name="procesar_pago"),
     path("cupos/<int:pk>/", CuposDisponiblesView.as_view(), name="cupos_disponibles"),

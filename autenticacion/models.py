@@ -1,10 +1,18 @@
 from django.db import models
-from django.contrib.auth.models import AbstractUser, Group, Permission
+from django.contrib.auth.models import AbstractUser, Group, Permission, UserManager
 from django.db.models.signals import post_migrate
 from django.dispatch import receiver
 from cloudinary.models import CloudinaryField
 from django.utils import timezone
 import uuid
+
+
+class UsuarioManager(UserManager):
+    def create_superuser(self, username, email=None, password=None, **extra_fields):
+        extra_fields.setdefault('email_verificado', True)
+        extra_fields.setdefault('email_verificado_en', timezone.now())
+        return super().create_superuser(username, email=email, password=password, **extra_fields)
+
 
 # Create your models here.
 class Usuario(AbstractUser):
@@ -19,9 +27,21 @@ class Usuario(AbstractUser):
         related_query_name="usuario",
     )
     email = models.EmailField(unique=True)
+    email_verificado = models.BooleanField(default=False)
+    email_verificado_en = models.DateTimeField(null=True, blank=True)
+    verificacion_enviada_en = models.DateTimeField(null=True, blank=True)
+    terminos_aceptados_en = models.DateTimeField(null=True, blank=True)
+
+    objects = UsuarioManager()
 
     USERNAME_FIELD = 'email'
     REQUIRED_FIELDS = ['username']
+
+    class Meta(AbstractUser.Meta):
+        indexes = [
+            models.Index(fields=['email_verificado'], name='idx_usuario_email_verificado'),
+        ]
+
 
 class Agencia(Usuario):
     nombre_agencia = models.CharField(max_length=50, null=False, blank=False)
@@ -36,6 +56,10 @@ class Agencia(Usuario):
     rnt = models.CharField(max_length=20, blank=True,null=True)
     rut = models.CharField(max_length=20, blank=True,null=True)
     rnt_registrado_at = models.DateTimeField(null=True, blank=True)
+    documentos_verificados_admin = models.BooleanField(
+        default=False,
+        verbose_name='Documentos verificados por administración',
+    )
     horario_atencion = models.CharField(max_length=100, blank=True,null=True)
 
 
@@ -46,6 +70,10 @@ class Proveedor(Usuario):
     nombre_empresa = models.CharField(max_length=50, null=False, blank=False)
     nit = models.CharField(max_length=20, blank=True,null=True)
     rut = models.CharField(max_length=20, blank=True,null=True)
+    documentos_verificados_admin = models.BooleanField(
+        default=False,
+        verbose_name='Documentos verificados por administración',
+    )
     latitud = models.DecimalField(max_digits=10,decimal_places=8, blank=True, null=True)
     logitid = models.DecimalField(max_digits=10,decimal_places=8, blank=True, null=True)
     numero_telefonico = models.CharField(max_length=20, null=True, blank=True)
@@ -273,7 +301,7 @@ class PaqueteTuristico(models.Model):
     # --- Agencia propietaria ---
     agencia = models.ForeignKey(
         'Agencia',
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name='paquetes_agencia',
         verbose_name="Agencia"
     )
@@ -346,6 +374,13 @@ class PaqueteTuristico(models.Model):
     class Meta:
         verbose_name = "Paquete Turístico"
         verbose_name_plural = "Paquetes Turísticos"
+        constraints = [
+            models.CheckConstraint(condition=models.Q(precio__gte=0), name='paqueteturistico_precio_no_negativo'),
+            models.CheckConstraint(condition=models.Q(capacidad__gt=0), name='paqueteturistico_capacidad_positiva'),
+        ]
+        indexes = [
+            models.Index(fields=['activo', 'tipo_paquete'], name='idx_paquete_activo_tipo'),
+        ]
 
     def save(self, *args, **kwargs):
         from django.utils import timezone
@@ -353,7 +388,7 @@ class PaqueteTuristico(models.Model):
         if self.fecha_realizacion:
             self.tipo_paquete = 'fijo'
             # Si la fecha ya pasó, marcar como inactivo
-            if self.fecha_realizacion < timezone.now().date():
+            if self.fecha_realizacion < timezone.localdate():
                 self.activo = False
         else:
             self.tipo_paquete = 'flexible'
@@ -383,10 +418,19 @@ class Productos(models.Model):
     stock = models.IntegerField(null=False, blank=False)
     precio = models.DecimalField(max_digits=12, decimal_places=2, null=False, blank=False)
     disponible = models.BooleanField(null=False, blank=False)
-    categorias = models.ForeignKey(Categorias, on_delete=models.CASCADE, related_name='producto_categorias')
-    proveedor = models.ForeignKey(Proveedor, on_delete=models.CASCADE, related_name='producto_proveedor')
+    categorias = models.ForeignKey(Categorias, on_delete=models.PROTECT, related_name='producto_categorias')
+    proveedor = models.ForeignKey(Proveedor, on_delete=models.PROTECT, related_name='producto_proveedor')
     tipo_catalogo = models.CharField(max_length=20, choices=TIPO_CATALOGO_CHOICES, default='turistas')
     rating = models.DecimalField(max_digits=3, decimal_places=2, default=0)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(stock__gte=0), name='productos_stock_no_negativo'),
+            models.CheckConstraint(condition=models.Q(precio__gte=0), name='productos_precio_no_negativo'),
+        ]
+        indexes = [
+            models.Index(fields=['disponible', 'tipo_catalogo'], name='idx_productos_disp_catalogo'),
+        ]
 
 class ProductoImagen(models.Model):
     imagen = CloudinaryField('image', folder='amazonia_viva/productos')
@@ -408,10 +452,44 @@ class Items(models.Model):
     precio = models.DecimalField(max_digits=12, decimal_places=2, null=False, blank=False)
     fecha_reserva = models.DateField(null=True, blank=True, verbose_name="Fecha de Reserva", help_text="Fecha elegida por el turista para realizar el paquete (solo aplica a paquetes).")
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(cantidad__gt=0), name='items_cantidad_positiva'),
+            models.CheckConstraint(condition=models.Q(precio__gte=0), name='items_precio_no_negativo'),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(producto__isnull=False, paquetes__isnull=True)
+                    | models.Q(producto__isnull=True, paquetes__isnull=False)
+                ),
+                name='items_producto_o_paquete_exclusivo',
+            ),
+        ]
+
 class Favoritos(models.Model):
     usuario = models.ForeignKey(Usuario, on_delete=models.CASCADE, related_name='favorito_usuario')
     producto = models.ForeignKey(Productos, on_delete=models.CASCADE,  related_name='favorito_productos', null=True, blank=True)
     paquetes = models.ForeignKey(PaqueteTuristico, on_delete=models.CASCADE,  related_name='favorito_paquetes', null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['usuario', 'producto'],
+                condition=models.Q(producto__isnull=False),
+                name='favorito_unico_usuario_producto',
+            ),
+            models.UniqueConstraint(
+                fields=['usuario', 'paquetes'],
+                condition=models.Q(paquetes__isnull=False),
+                name='favorito_unico_usuario_paquete',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(producto__isnull=False, paquetes__isnull=True)
+                    | models.Q(producto__isnull=True, paquetes__isnull=False)
+                ),
+                name='favorito_producto_o_paquete_exclusivo',
+            ),
+        ]
 
 class Venta(models.Model):
     referencia_pago = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
@@ -423,13 +501,26 @@ class Venta(models.Model):
     vence_en = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=['usuario', 'clave_operacion'], name='venta_operacion_unica')]
+        constraints = [
+            models.UniqueConstraint(fields=['usuario', 'clave_operacion'], name='venta_operacion_unica'),
+            models.CheckConstraint(condition=models.Q(total__gte=0), name='venta_total_no_negativo'),
+        ]
+        indexes = [
+            models.Index(fields=['estado_pago', 'vence_en'], name='idx_venta_estado_pago_vence'),
+            models.Index(fields=['usuario', 'fecha'], name='idx_venta_usuario_fecha'),
+            models.Index(fields=['estado', 'estado_pago'], name='idx_venta_estado_pago'),
+        ]
 
     fecha = models.DateTimeField(auto_now_add=True)
     total = models.DecimalField(max_digits=12, decimal_places=2, null=False, blank=False)
-    usuario = models.ForeignKey(Usuario, on_delete=models.CASCADE, related_name='venta_usuario')
+    usuario = models.ForeignKey(Usuario, on_delete=models.PROTECT, related_name='venta_usuario')
     fotograficas = models.JSONField(default=dict, null=True)
     novedades_turistas = models.JSONField(default=list, blank=True, null=True, help_text="Almacena el listado de viajeros y sus novedades registradas en el checkout en formato JSON.")
+    envio_nombre = models.CharField(max_length=150, blank=True, default='')
+    envio_telefono = models.CharField(max_length=30, blank=True, default='')
+    envio_direccion = models.CharField(max_length=255, blank=True, default='')
+    envio_apto = models.CharField(max_length=120, blank=True, default='')
+    envio_ciudad = models.CharField(max_length=100, blank=True, default='')
     estado = models.CharField(max_length=40, null=False, blank=False)
 
 class Detalles_Venta(models.Model):
@@ -451,11 +542,27 @@ class Detalles_Venta(models.Model):
     ]
 
     venta = models.ForeignKey(Venta, on_delete=models.CASCADE, related_name='detalles_venta')
-    producto = models.IntegerField(null=False, blank=False)
-    paquete = models.IntegerField(null=False, blank=False)
+    producto = models.ForeignKey(Productos, on_delete=models.PROTECT, null=True, blank=True, db_column='producto', related_name='detalles_venta')
+    paquete = models.ForeignKey(PaqueteTuristico, on_delete=models.PROTECT, null=True, blank=True, db_column='paquete', related_name='detalles_venta')
     cantidad = models.IntegerField(null=False, blank=False)
     precio_unitario = models.DecimalField(max_digits=12, decimal_places=2, null=False, blank=False)
     estado = models.CharField(max_length=40, default='Pendiente de Empaque', verbose_name="Estado del Item")
+    entregado_en = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(cantidad__gt=0), name='detalles_venta_cantidad_positiva'),
+            models.CheckConstraint(condition=models.Q(precio_unitario__gte=0), name='detalles_venta_precio_no_negativo'),
+            models.CheckConstraint(
+                condition=~(models.Q(producto__isnull=False) & models.Q(paquete__isnull=False)),
+                name='detalles_venta_un_solo_tipo',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['estado'], name='idx_detalles_venta_estado'),
+            models.Index(fields=['producto', 'estado'], name='idx_detalles_prod_estado'),
+            models.Index(fields=['paquete', 'estado'], name='idx_detalles_paq_estado'),
+        ]
 
 
 class ReservaFecha(models.Model):
@@ -479,6 +586,12 @@ class ReservaFecha(models.Model):
     class Meta:
         verbose_name = "Reserva por Fecha"
         verbose_name_plural = "Reservas por Fecha"
+        constraints = [
+            models.CheckConstraint(condition=models.Q(cantidad__gt=0), name='reservafecha_cantidad_positiva'),
+        ]
+        indexes = [
+            models.Index(fields=['paquete', 'fecha'], name='idx_reservafecha_paq_fecha'),
+        ]
 
     def __str__(self):
         return f"{self.paquete.nombre} - {self.fecha} ({self.cantidad} personas)"
@@ -501,9 +614,16 @@ class ExperienciaCalificacion(models.Model):
     class Meta:
         verbose_name = "Calificación de Experiencia"
         verbose_name_plural = "Calificaciones de Experiencias"
+        constraints = [
+            models.UniqueConstraint(fields=['detalle_venta'], name='exp_calificacion_unica_detalle'),
+            models.CheckConstraint(
+                condition=models.Q(puntuacion__gte=1, puntuacion__lte=5),
+                name='exp_calificacion_puntuacion_1_5',
+            ),
+        ]
 
 class SolicitudRetiro(models.Model):
-    usuario = models.ForeignKey(Usuario, on_delete=models.CASCADE, related_name='retiros')
+    usuario = models.ForeignKey(Usuario, on_delete=models.PROTECT, related_name='retiros')
     monto = models.DecimalField(max_digits=12, decimal_places=2)
     metodo = models.CharField(max_length=50)
     banco = models.CharField(max_length=100, blank=True, null=True)
@@ -518,6 +638,13 @@ class SolicitudRetiro(models.Model):
     class Meta:
         verbose_name = "Solicitud de Retiro"
         verbose_name_plural = "Solicitudes de Retiro"
+        constraints = [
+            models.CheckConstraint(condition=models.Q(monto__gt=0), name='solicitud_retiro_monto_positivo'),
+        ]
+        indexes = [
+            models.Index(fields=['usuario', 'estado'], name='idx_retiro_usuario_estado'),
+            models.Index(fields=['fecha_solicitud'], name='idx_retiro_fecha'),
+        ]
 
 
 class IntentosCredenciales(models.Model):

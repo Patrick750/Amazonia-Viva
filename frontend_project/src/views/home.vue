@@ -91,11 +91,11 @@ const experiencias = [
     },
 ];
 
-const stats = [
-    { num: '120+', label: 'Experiencias únicas', icon: 'M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z' },
-    { num: '4,800+', label: 'Viajeros satisfechos', icon: 'M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z' },
-    { num: '38', label: 'Comunidades aliadas', icon: 'M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064M21 12a9 9 0 11-18 0 9 9 0 0118 0z' },
-    { num: '98%', label: 'Recomendación', icon: 'M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z' },
+const pilares = [
+    { titulo: 'Rutas Amazónicas', label: 'Experiencias en selva, río y dosel', icon: 'M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z' },
+    { titulo: 'Alianza Local', label: 'Operadores y comunidades amazónicas', icon: 'M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064M21 12a9 9 0 11-18 0 9 9 0 0118 0z' },
+    { titulo: 'Impacto Directo', label: 'Turismo responsable y conservación', icon: 'M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z' },
+    { titulo: 'Pago Verificado', label: 'Reservas con respaldo y trazabilidad', icon: 'M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z' },
 ];
 
 const valores = [
@@ -245,20 +245,20 @@ const valores = [
     </section>
 
     <!-- ══════════════════════════════════════════
-         STATS BAR — Números que generan confianza
+         PILARES — Compromisos de la plataforma
     ══════════════════════════════════════════ -->
     <section class="relative bg-gradient-to-r from-emerald-900/80 via-teal-900/80 to-emerald-900/80 border-y border-emerald-500/20 py-10 px-6">
       <!-- SVG decorativo de selva en la base -->
       <div class="absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r from-transparent via-emerald-400/40 to-transparent"></div>
       <div class="max-w-6xl mx-auto grid grid-cols-2 lg:grid-cols-4 gap-8">
-        <div v-for="stat in stats" :key="stat.label" class="text-center group" data-id="stats">
+        <div v-for="pilar in pilares" :key="pilar.titulo" class="text-center group" data-id="stats">
           <div class="w-12 h-12 mx-auto mb-3 rounded-2xl bg-emerald-500/20 border border-emerald-400/20 flex items-center justify-center text-emerald-400 group-hover:scale-110 transition-transform">
             <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
-              <path stroke-linecap="round" stroke-linejoin="round" :d="stat.icon"/>
+              <path stroke-linecap="round" stroke-linejoin="round" :d="pilar.icon"/>
             </svg>
           </div>
-          <p class="text-3xl font-black text-white mb-1">{{ stat.num }}</p>
-          <p class="text-xs text-emerald-300/70 font-medium uppercase tracking-wider">{{ stat.label }}</p>
+          <p class="text-xl sm:text-2xl font-black text-white mb-1">{{ pilar.titulo }}</p>
+          <p class="text-xs text-emerald-300/70 font-medium uppercase tracking-wider">{{ pilar.label }}</p>
         </div>
       </div>
     </section>
@@ -287,10 +287,14 @@ const valores = [
         <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6">
           <div v-for="(exp, i) in experiencias" :key="exp.titulo"
             :data-id="`exp-${i}`"
-            class="experience-card group relative rounded-3xl overflow-hidden cursor-pointer"
+            role="link"
+            tabindex="0"
+            class="experience-card group relative rounded-3xl overflow-hidden cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
             :class="{ 'visible': isVisible[`exp-${i}`] }"
             :style="{ transitionDelay: `${i * 100}ms` }"
-            @click="router.push('/catalogo/tours')">
+            @click="router.push('/catalogo/tours')"
+            @keydown.enter.prevent="router.push('/catalogo/tours')"
+            @keydown.space.prevent="router.push('/catalogo/tours')">
 
             <!-- Imagen de fondo -->
             <div class="aspect-[3/4] relative overflow-hidden">
@@ -317,8 +321,8 @@ const valores = [
               </div>
               <p class="text-white/50 text-xs font-medium uppercase tracking-wider mb-1">{{ exp.subtitulo }}</p>
               <h3 class="text-xl font-black text-white mb-2 leading-tight">{{ exp.titulo }}</h3>
-              <p class="text-white/60 text-xs leading-relaxed max-h-0 overflow-hidden group-hover:max-h-24 transition-all duration-500">{{ exp.desc }}</p>
-              <div class="mt-4 flex items-center gap-2 text-emerald-300 text-xs font-bold opacity-0 group-hover:opacity-100 translate-y-2 group-hover:translate-y-0 transition-all duration-300">
+              <p class="text-white/60 text-xs leading-relaxed max-h-0 overflow-hidden group-hover:max-h-24 group-focus-visible:max-h-24 transition-all duration-500">{{ exp.desc }}</p>
+              <div class="mt-4 flex items-center gap-2 text-emerald-300 text-xs font-bold sm:opacity-0 sm:group-hover:opacity-100 group-focus-visible:opacity-100 sm:translate-y-2 sm:group-hover:translate-y-0 group-focus-visible:translate-y-0 transition-all duration-300">
                 Explorar tours
                 <svg class="w-4 h-4 group-hover:translate-x-1 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 8l4 4m0 0l-4 4m4-4H3"/>
@@ -486,7 +490,7 @@ const valores = [
         </h2>
 
         <p class="text-white/60 text-lg max-w-xl mx-auto mb-12 leading-relaxed">
-          Más de 120 experiencias únicas en la selva amazónica. Reserva con una comunidad local y vive algo que nunca olvidarás.
+          Experiencias auténticas en la selva amazónica. Reserva con una comunidad local y vive algo que nunca olvidarás.
         </p>
 
         <div class="flex flex-col sm:flex-row gap-4 justify-center">
@@ -496,7 +500,7 @@ const valores = [
             </svg>
             Explorar todos los tours
           </router-link>
-          <router-link to="/auth/register" class="px-10 py-5 bg-white/10 backdrop-blur-sm border border-white/20 text-white font-bold text-lg rounded-2xl hover:bg-white/20 hover:border-white/40 transition-all flex items-center gap-3 justify-center">
+          <router-link to="/auth/signup" class="px-10 py-5 bg-white/10 backdrop-blur-sm border border-white/20 text-white font-bold text-lg rounded-2xl hover:bg-white/20 hover:border-white/40 transition-all flex items-center gap-3 justify-center">
             <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/>
             </svg>

@@ -1,4 +1,5 @@
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework.views import APIView
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -21,6 +22,31 @@ class WompiWebhookView(APIView):
     def post(self, request):
         procesar_evento(request.data)
         return Response({'recibido': True})
+
+
+class PedidoPendienteActivoView(APIView):
+    permission_classes = [IsComprador]
+
+    @extend_schema(description='Devuelve el pedido pendiente no vencido más reciente del comprador autenticado, si existe.', responses={200: OpenApiTypes.OBJECT})
+    def get(self, request):
+        ahora = timezone.now()
+        venta = (
+            Venta.objects.filter(usuario=request.user, estado_pago='Pendiente', vence_en__gt=ahora)
+            .order_by('-fecha', '-pk')
+            .first()
+        )
+        if not venta:
+            return Response({'venta_id': None})
+        return Response({
+            'venta_id': venta.pk,
+            'total': str(venta.total),
+            'moneda': venta.moneda,
+            'estado': venta.estado,
+            'estado_pago': venta.estado_pago,
+            'checkout_url': checkout_url(venta) if venta.ambiente_pago else None,
+            'ambiente_pago': venta.ambiente_pago,
+            'vence_en': venta.vence_en.isoformat() if venta.vence_en else None,
+        })
 
 
 class EstadoPedidoView(APIView):

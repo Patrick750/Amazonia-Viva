@@ -22,14 +22,17 @@ import dj_database_url
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # --- Configuración de Correo Electrónico SMTP ---
-EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
-EMAIL_HOST = 'smtp.gmail.com'
-EMAIL_PORT = 587
-EMAIL_USE_TLS = True
+EMAIL_BACKEND = config('EMAIL_BACKEND', default='django.core.mail.backends.smtp.EmailBackend')
+EMAIL_HOST = config('EMAIL_HOST', default='smtp.gmail.com')
+EMAIL_PORT = config('EMAIL_PORT', default=587, cast=int)
+EMAIL_USE_TLS = config('EMAIL_USE_TLS', default=True, cast=bool)
 EMAIL_HOST_USER = config('EMAIL_HOST_USER', default='')
-
-EMAIL_HOST_PASSWORD = os.environ.get('PASSWORD_CORREO') or os.environ.get('EMAIL_HOST_PASSWORD', '')
-DEFAULT_FROM_EMAIL = f"Amazonia Viva <{EMAIL_HOST_USER}>"
+EMAIL_HOST_PASSWORD = os.environ.get('PASSWORD_CORREO') or config('EMAIL_HOST_PASSWORD', default='')
+EMAIL_TIMEOUT = config('EMAIL_TIMEOUT', default=10, cast=int)
+DEFAULT_FROM_EMAIL = config(
+    'DEFAULT_FROM_EMAIL',
+    default=f"Amazonia Viva <{EMAIL_HOST_USER}>" if EMAIL_HOST_USER else 'noreply@amazoniaviva.local',
+)
 
 
 # Quick-start development settings - unsuitable for production
@@ -40,6 +43,24 @@ SECRET_KEY = config('SECRET_KEY')
 DEBUG = config('DEBUG', default=False, cast=bool)
 if not SECRET_KEY or (not DEBUG and len(SECRET_KEY) < 50):
     raise ValueError('Configure una SECRET_KEY nueva de al menos 50 caracteres en producción.')
+
+FRONTEND_URL = config(
+    'FRONTEND_URL',
+    default='http://localhost:5173' if DEBUG else 'https://amazoniaviva.adsoproject.dev',
+).rstrip('/')
+EMAIL_VERIFICATION_REQUIRED = config('EMAIL_VERIFICATION_REQUIRED', default=True, cast=bool)
+EMAIL_VERIFICATION_TIMEOUT = config('EMAIL_VERIFICATION_TIMEOUT', default=86400, cast=int)
+PASSWORD_RESET_TIMEOUT = config('PASSWORD_RESET_TIMEOUT', default=3600, cast=int)
+
+# --- Información Corporativa y Legal ---
+CORPORATE_LEGAL_NAME = config('CORPORATE_LEGAL_NAME', default='Amazonia Viva')
+CORPORATE_NIT = config('CORPORATE_NIT', default='')
+CORPORATE_RNT = config('CORPORATE_RNT', default='')
+CORPORATE_SUPPORT_EMAIL = config('CORPORATE_SUPPORT_EMAIL', default='') or EMAIL_HOST_USER
+CORPORATE_PRIVACY_EMAIL = config('CORPORATE_PRIVACY_EMAIL', default='') or CORPORATE_SUPPORT_EMAIL
+CORPORATE_SUPPORT_PHONE = config('CORPORATE_SUPPORT_PHONE', default='')
+CORPORATE_CITY = config('CORPORATE_CITY', default='Leticia, Amazonas - Colombia')
+
 CHECKOUT_MODE = config('CHECKOUT_MODE', default='disabled')
 if CHECKOUT_MODE not in {'disabled', 'pending', 'demo'}:
     raise ValueError('CHECKOUT_MODE inválido')
@@ -56,7 +77,22 @@ if PAYMENT_PROVIDER not in {'none', 'wompi'} or WOMPI_ENVIRONMENT not in {'test'
 
 
 
-ALLOWED_HOSTS = [host.strip() for host in config('ALLOWED_HOSTS', default='localhost,127.0.0.1,api.adsoproject.dev').split(',') if host.strip()]
+def _split_csv_env(var_name: str, default: str = '', *, strip_trailing_slash: bool = False) -> list[str]:
+    """Parsea una variable de entorno CSV en una lista limpia de valores no vacíos."""
+    raw = config(var_name, default=default).strip()
+    if not raw and default:
+        raw = default
+    items = []
+    for entry in raw.split(','):
+        value = entry.strip()
+        if strip_trailing_slash:
+            value = value.rstrip('/')
+        if value:
+            items.append(value)
+    return items
+
+
+ALLOWED_HOSTS = _split_csv_env('ALLOWED_HOSTS', default='localhost,127.0.0.1,api.adsoproject.dev')
 
 # Configuración de paginación del catálogo
 CATALOGO_PAGE_SIZE = 20
@@ -71,22 +107,44 @@ INSTALLED_APPS = [
     'django.contrib.contenttypes',
     'django.contrib.sessions',
     'django.contrib.messages',
-    'cloudinary_storage',
     'django.contrib.staticfiles',
+    'cloudinary_storage',
     'cloudinary',
     'corsheaders',
     'rest_framework',
     'rest_framework_simplejwt.token_blacklist',
     'drf_spectacular'
 ]
+CLOUDINARY_CLOUD_NAME = config('CLOUDINARY_CLOUD_NAME', default='')
+CLOUDINARY_API_KEY = config('CLOUDINARY_API_KEY', default='')
+CLOUDINARY_API_SECRET = config('CLOUDINARY_API_SECRET', default='')
+_CLOUDINARY_CONFIGURED = all([CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET])
+
 cloudinary.config(
-  cloud_name = config('CLOUDINARY_CLOUD_NAME', default=''),
-  api_key = config('CLOUDINARY_API_KEY', default=''),
-  api_secret = config('CLOUDINARY_API_SECRET', default=''),
-  secure = True
+    cloud_name=CLOUDINARY_CLOUD_NAME,
+    api_key=CLOUDINARY_API_KEY,
+    api_secret=CLOUDINARY_API_SECRET,
+    secure=True,
 )
 
-DEFAULT_FILE_STORAGE = 'cloudinary_storage.storage.MediaCloudinaryStorage'
+CLOUDINARY_STORAGE = {
+    'CLOUD_NAME': CLOUDINARY_CLOUD_NAME,
+    'API_KEY': CLOUDINARY_API_KEY,
+    'API_SECRET': CLOUDINARY_API_SECRET,
+}
+
+STORAGES = {
+    'default': {
+        'BACKEND': (
+            'cloudinary_storage.storage.MediaCloudinaryStorage'
+            if _CLOUDINARY_CONFIGURED
+            else 'django.core.files.storage.FileSystemStorage'
+        ),
+    },
+    'staticfiles': {
+        'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage',
+    },
+}
 
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
@@ -99,20 +157,35 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
-CORS_ALLOW_ALL_ORIGINS = False
-CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOW_ALL_ORIGINS = config('CORS_ALLOW_ALL_ORIGINS', default=False, cast=bool)
+CORS_ALLOW_CREDENTIALS = config('CORS_ALLOW_CREDENTIALS', default=True, cast=bool)
 
 
-CORS_ALLOWED_ORIGINS = [
-    origin.strip()
-    for origin in config('CORS_ALLOWED_ORIGINS', default='http://localhost,http://127.0.0.1,http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173,https://amazoniaviva.adsoproject.dev').split(',')
-    if origin.strip()
-]
-CSRF_TRUSTED_ORIGINS = [
-    origin.strip()
-    for origin in config('CSRF_TRUSTED_ORIGINS', default='http://localhost,http://127.0.0.1,http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173,http://localhost:8000,https://api.adsoproject.dev,https://amazoniaviva.adsoproject.dev').split(',')
-    if origin.strip()
-]
+_default_cors = (
+    'http://localhost,http://127.0.0.1,http://localhost:5173,http://127.0.0.1:5173,'
+    'http://localhost:4173,http://127.0.0.1:4173,https://amazoniaviva.adsoproject.dev'
+    if DEBUG
+    else 'https://amazoniaviva.adsoproject.dev'
+)
+_default_csrf = (
+    'http://localhost,http://127.0.0.1,http://localhost:5173,http://127.0.0.1:5173,'
+    'http://localhost:4173,http://127.0.0.1:4173,http://localhost:8000,'
+    'https://api.adsoproject.dev,https://amazoniaviva.adsoproject.dev'
+    if DEBUG
+    else 'https://api.adsoproject.dev,https://amazoniaviva.adsoproject.dev'
+)
+
+CORS_ALLOWED_ORIGINS = _split_csv_env(
+    'CORS_ALLOWED_ORIGINS',
+    default=_default_cors,
+    strip_trailing_slash=True,
+)
+CORS_ALLOWED_ORIGIN_REGEXES = _split_csv_env('CORS_ALLOWED_ORIGIN_REGEXES', default='')
+CSRF_TRUSTED_ORIGINS = _split_csv_env(
+    'CSRF_TRUSTED_ORIGINS',
+    default=_default_csrf,
+    strip_trailing_slash=True,
+)
 SECURE_SSL_REDIRECT = not DEBUG
 SESSION_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SECURE = not DEBUG
@@ -120,6 +193,7 @@ SECURE_HSTS_SECONDS = 31536000 if not DEBUG else 0
 SECURE_HSTS_INCLUDE_SUBDOMAINS = not DEBUG
 SECURE_HSTS_PRELOAD = not DEBUG
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+TRUSTED_PROXY_COUNT = config('TRUSTED_PROXY_COUNT', default=1, cast=int)
 
 
 
@@ -146,8 +220,10 @@ WSGI_APPLICATION = 'amazoniaviva.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.0/ref/settings/#databases
 
-DATABASES = {'default': dj_database_url.parse(config('DATABASE_URL'))} if config('DATABASE_URL', default='') else {
-    'default': {
+_default_db = (
+    dj_database_url.parse(config('DATABASE_URL'))
+    if config('DATABASE_URL', default='')
+    else {
         'ENGINE': 'django.db.backends.postgresql',
         'NAME': config('POSTGRES_DB', default='amazoniaviva'),
         'USER': config('POSTGRES_USER', default='postgres'),
@@ -155,7 +231,24 @@ DATABASES = {'default': dj_database_url.parse(config('DATABASE_URL'))} if config
         'HOST': config('DB_HOST', default='localhost'),
         'PORT': config('DB_PORT', default='5432'),
     }
-}
+)
+
+if _default_db.get('ENGINE') in {
+    'django.db.backends.postgresql',
+    'django.db.backends.postgresql_psycopg2',
+}:
+    _default_db['CONN_MAX_AGE'] = config('DB_CONN_MAX_AGE', default=60, cast=int)
+    _default_db['CONN_HEALTH_CHECKS'] = True
+    _pg_options = dict(_default_db.get('OPTIONS') or {})
+    _pg_options.setdefault('connect_timeout', config('DB_CONNECT_TIMEOUT', default=10, cast=int))
+    _stmt_timeout_ms = config('DB_STATEMENT_TIMEOUT_MS', default=30000, cast=int)
+    _lock_timeout_ms = config('DB_LOCK_TIMEOUT_MS', default=10000, cast=int)
+    _existing_opts = _pg_options.get('options', '').strip()
+    _timeout_opts = f'-c statement_timeout={_stmt_timeout_ms} -c lock_timeout={_lock_timeout_ms}'
+    _pg_options['options'] = f'{_existing_opts} {_timeout_opts}'.strip() if _existing_opts else _timeout_opts
+    _default_db['OPTIONS'] = _pg_options
+
+DATABASES = {'default': _default_db}
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
@@ -199,7 +292,7 @@ AUTH_PASSWORD_VALIDATORS = [
 
 LANGUAGE_CODE = 'en-us'
 
-TIME_ZONE = 'UTC'
+TIME_ZONE = 'America/Bogota'
 
 # Zona horaria del día de realización de los paquetes: define cuándo se habilita el recorrido al turista.
 RECORRIDOS_ZONA_HORARIA = config('RECORRIDOS_ZONA_HORARIA', default='America/Bogota')
@@ -215,9 +308,8 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/6.0/howto/static-files/
 
-STATIC_URL = 'static/'
+STATIC_URL = '/static/'
 STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
-STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
 
 # Modelos propios
 # Le dice a Django: "Olvida tu usuario por defecto y usa el mío"

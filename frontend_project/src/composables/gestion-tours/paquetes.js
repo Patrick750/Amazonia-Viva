@@ -6,6 +6,7 @@ export const paquetes = async () => {
         return response.data
     }catch (error){
         console.error('Hubo un error al traer lo datos: '+ error)
+        throw error
     }
 }
 

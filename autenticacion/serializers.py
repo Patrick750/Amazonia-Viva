@@ -1,5 +1,8 @@
+import re
 from rest_framework import serializers
+from rest_framework.exceptions import APIException
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from django.conf import settings
 from .models import *
 from django.contrib.auth.models import Group
 from django.utils import timezone
@@ -7,6 +10,17 @@ from datetime import timedelta
 from decimal import Decimal
 from django.db.models import Sum
 from django.utils.dateparse import parse_date
+from .uploads import validar_archivo_imagen
+
+NIT_RUT_REGEX = re.compile(r'^\d{6,12}(-\d)?$')
+RNT_REGEX = re.compile(r'^\d{4,10}$')
+
+
+def _normalizar_doc_legal(value):
+    if value is None:
+        return None
+    cleaned = str(value).strip()
+    return cleaned if cleaned else None
 
 
 def calcular_cupos_disponibles(paquete, fecha=None):
@@ -23,7 +37,7 @@ def calcular_cupos_disponibles(paquete, fecha=None):
     
     detalles_excluidos = Detalles_Venta.objects.filter(
         paquete=paquete.id,
-        estado__in=['Cancelado', 'Rechazado']
+        estado__in=['Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado']
     ).values_list('venta_id', flat=True)
 
     reservas = ReservaFecha.objects.filter(
@@ -45,10 +59,26 @@ class CategoriaProductoSerializer(serializers.ModelSerializer):
         model = Categorias
         fields = '__all__'
 
+class EmailNormalizationMixin:
+    def validate_email(self, value):
+        email = (value or '').strip().lower()
+        if Usuario.objects.filter(email__iexact=email).exists():
+            raise serializers.ValidationError('Este correo electrónico ya está registrado.')
+        return email
+
+
 class PasswordValidationMixin:
+    def validate_acepta_terminos(self, value):
+        if value is not True:
+            raise serializers.ValidationError(
+                'Debes aceptar los Términos y Condiciones y la Política de Privacidad.'
+            )
+        return value
+
     def validate(self, attrs):
         from django.contrib.auth.password_validation import validate_password
         from django.core.exceptions import ValidationError
+        attrs = super().validate(attrs)
         try:
             validate_password(attrs.get('password'), Usuario(**{k: attrs[k] for k in ('username', 'email', 'first_name', 'last_name') if k in attrs}))
         except ValidationError as exc:
@@ -56,13 +86,17 @@ class PasswordValidationMixin:
         return attrs
 
 
-class AgenciaSerializer(PasswordValidationMixin, serializers.ModelSerializer):
+class AgenciaSerializer(EmailNormalizationMixin, PasswordValidationMixin, serializers.ModelSerializer):
+    acepta_terminos = serializers.BooleanField(write_only=True, required=True)
+
     class Meta:
         model = Agencia
         extra_kwargs = {'password': {'write_only': True}}
-        fields = ['id','nombre_agencia', 'username','email','numero_telefonico','password']
+        fields = ['id', 'nombre_agencia', 'username', 'email', 'numero_telefonico', 'password', 'acepta_terminos']
 
     def create(self, validated_data):
+        validated_data.pop('acepta_terminos', None)
+        validated_data['terminos_aceptados_en'] = timezone.now()
         password = validated_data.pop('password')
         agencia = Agencia(**validated_data)
         agencia.set_password(password)
@@ -73,13 +107,17 @@ class AgenciaSerializer(PasswordValidationMixin, serializers.ModelSerializer):
         return agencia
     
 
-class ProveedorSerializers(PasswordValidationMixin, serializers.ModelSerializer):
+class ProveedorSerializers(EmailNormalizationMixin, PasswordValidationMixin, serializers.ModelSerializer):
+    acepta_terminos = serializers.BooleanField(write_only=True, required=True)
+
     class Meta:
         model = Proveedor
         extra_kwargs = {'password': {'write_only': True}}
-        fields = ['id','nombre_empresa','username','email','numero_telefonico','password']
+        fields = ['id', 'nombre_empresa', 'username', 'email', 'numero_telefonico', 'password', 'acepta_terminos']
 
     def create(self, validated_data):
+        validated_data.pop('acepta_terminos', None)
+        validated_data['terminos_aceptados_en'] = timezone.now()
         password = validated_data.pop('password')
         proveedor = Proveedor(**validated_data)
         proveedor.set_password(password)
@@ -89,12 +127,20 @@ class ProveedorSerializers(PasswordValidationMixin, serializers.ModelSerializer)
         proveedor.groups.add(grupo)
         return proveedor
     
-class TuristaSerializers(PasswordValidationMixin, serializers.ModelSerializer):
+class TuristaSerializers(EmailNormalizationMixin, PasswordValidationMixin, serializers.ModelSerializer):
+    acepta_terminos = serializers.BooleanField(write_only=True, required=True)
+
     class Meta:
         model = Turista
         extra_kwargs = {'password': {'write_only': True}}
-        fields = ['id','first_name', 'last_name','username','fecha_nacimiento','numero_identidad','email','numero_telefonico','password']
+        fields = [
+            'id', 'first_name', 'last_name', 'username', 'fecha_nacimiento',
+            'numero_identidad', 'email', 'numero_telefonico', 'password', 'acepta_terminos',
+        ]
+
     def create(self, validated_data):
+        validated_data.pop('acepta_terminos', None)
+        validated_data['terminos_aceptados_en'] = timezone.now()
         password = validated_data.pop('password')
         turista = Turista(**validated_data)
         turista.set_password(password)
@@ -103,11 +149,38 @@ class TuristaSerializers(PasswordValidationMixin, serializers.ModelSerializer):
         grupo, _ = Group.objects.get_or_create(name='turista')
         turista.groups.add(grupo)
         return turista
-    
+
+
+class EmailNotVerifiedError(APIException):
+    status_code = 403
+    default_code = 'email_not_verified'
+    default_detail = 'Debes verificar tu correo electrónico antes de iniciar sesión.'
+
+    def __init__(self, detail=None, code=None):
+        super().__init__(detail=detail, code=code)
+        if isinstance(detail, dict):
+            for key, value in detail.items():
+                if isinstance(value, bool):
+                    self.detail[key] = value
+
+
 #Serializador del login
 class SerializersLogin(TokenObtainPairSerializer):
     def validate(self, attrs):
+        raw_email = attrs.get(self.username_field)
+        if isinstance(raw_email, str):
+            cleaned = raw_email.strip()
+            matched_email = Usuario.objects.filter(email__iexact=cleaned).values_list('email', flat=True).first()
+            attrs[self.username_field] = matched_email or cleaned.lower()
+
         data = super().validate(attrs)
+
+        if getattr(settings, 'EMAIL_VERIFICATION_REQUIRED', True) and not self.user.email_verificado:
+            raise EmailNotVerifiedError({
+                'error': 'Debes verificar tu correo electrónico antes de iniciar sesión.',
+                'code': 'email_not_verified',
+                'email_verificado': False,
+            })
 
         nombre_agencia = None
         nombre_proveedor = None
@@ -120,12 +193,37 @@ class SerializersLogin(TokenObtainPairSerializer):
             'nombre_empresa': nombre_proveedor,
             'nombre_agencia': nombre_agencia,
             'username': self.user.username,
-            'nombre':self.user.first_name,
+            'nombre': self.user.first_name,
             'apellido': self.user.last_name,
             'email': self.user.email,
+            'email_verificado': self.user.email_verificado,
             'group': self.user.groups.first().name if self.user.groups.exists() else None
         }
         return data
+
+
+class VerificarEmailTokenSerializer(serializers.Serializer):
+    token = serializers.CharField(required=True, allow_blank=False, trim_whitespace=True)
+
+
+class EmailSolicitudSerializer(serializers.Serializer):
+    email = serializers.EmailField(required=True)
+
+    def validate_email(self, value):
+        return (value or '').strip().lower()
+
+
+class ConfirmarResetPasswordSerializer(serializers.Serializer):
+    uid = serializers.CharField(required=True, allow_blank=False, trim_whitespace=True)
+    token = serializers.CharField(required=True, allow_blank=False, trim_whitespace=True)
+    new_password = serializers.CharField(required=True, allow_blank=False, write_only=True)
+    confirm_password = serializers.CharField(required=False, allow_blank=False, write_only=True)
+
+    def validate(self, attrs):
+        if 'confirm_password' in attrs and attrs['confirm_password'] != attrs['new_password']:
+            raise serializers.ValidationError({'confirm_password': ['Las contraseñas no coinciden.']})
+        return attrs
+
 
 class SerializersActividades(serializers.ModelSerializer):
     class Meta:
@@ -148,9 +246,10 @@ class SerializersImages(serializers.ModelSerializer):
 class SerializersCreateNewPack(serializers.ModelSerializer):
     imagen_paquete = SerializersImages(many=True, read_only=True)
     archivos_subidos = serializers.ListField(
-        child=serializers.ImageField(), 
-        write_only=True, 
-        required=False
+        child=serializers.ImageField(validators=[validar_archivo_imagen]),
+        max_length=10,
+        write_only=True,
+        required=False,
     )
     imagenes_eliminar = serializers.ListField(
         child=serializers.IntegerField(),
@@ -300,7 +399,7 @@ class SerializersCreateNewPack(serializers.ModelSerializer):
                 )
             else:
                 vigencia = parse_date(str(certificacion.get('vigente_hasta')))
-                if not vigencia or vigencia < timezone.now().date():
+                if not vigencia or vigencia < timezone.localdate():
                     errores['certificacion_aventura'] = 'La fecha de vigencia debe ser válida y no estar vencida.'
             if errores:
                 raise serializers.ValidationError(errores)
@@ -368,7 +467,12 @@ class SerializersPaquetes(serializers.ModelSerializer):
         if 'ventas_map' not in self.context:
             from django.db.models import Sum
             paquete_ids = [p.id for p in self.instance] if isinstance(self.instance, list) else [obj.id]
-            ventas = Detalles_Venta.objects.filter(paquete__in=paquete_ids).values('paquete').annotate(total=Sum('cantidad'))
+            ventas = (
+                Detalles_Venta.objects.filter(paquete__in=paquete_ids, venta__estado_pago='Pagado')
+                .exclude(estado__in=['Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado'])
+                .values('paquete')
+                .annotate(total=Sum('cantidad'))
+            )
             self.context['ventas_map'] = {v['paquete']: v['total'] for v in ventas}
         return self.context['ventas_map'].get(obj.id, 0)
 
@@ -377,11 +481,11 @@ class SerializersPaquetes(serializers.ModelSerializer):
             from django.db.models import Sum
             paquete_ids = [p.id for p in self.instance] if isinstance(self.instance, list) else [obj.id]
             
-            # Obtener ventas canceladas/rechazadas por id de paquete
+            # Obtener ventas canceladas/rechazadas/reembolsadas por id de paquete
             detalles_cancelados = set(
                 Detalles_Venta.objects.filter(
                     paquete__in=paquete_ids,
-                    estado__in=['Cancelado', 'Rechazado']
+                    estado__in=['Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado']
                 ).values_list('venta_id', flat=True)
             )
 
@@ -432,7 +536,11 @@ class SerializerCatalogoTour(serializers.ModelSerializer):
     categoria_paquete_nombre = serializers.CharField(source='categoria_paquete.nombre', read_only=True)
 
     def get_reservas_totales(self, obj):
-        resultado = Detalles_Venta.objects.filter(paquete=obj.id).aggregate(total=Sum('cantidad'))
+        resultado = (
+            Detalles_Venta.objects.filter(paquete=obj.id, venta__estado_pago='Pagado')
+            .exclude(estado__in=['Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado'])
+            .aggregate(total=Sum('cantidad'))
+        )
         return resultado['total'] or 0
 
     def get_imagen_portada(self, obj):
@@ -449,13 +557,24 @@ class SerializerCatalogoTour(serializers.ModelSerializer):
 
     def get_num_calificaciones(self, obj):
         from .models import ExperienciaCalificacion
-        return ExperienciaCalificacion.objects.filter(detalle_venta__paquete=obj.id).count()
+        return ExperienciaCalificacion.objects.filter(
+            detalle_venta__paquete=obj.id,
+            detalle_venta__venta__estado_pago='Pagado',
+        ).count()
 
     proveedor_validado = serializers.SerializerMethodField()
+    documentacion_registrada = serializers.SerializerMethodField()
     cupos_disponibles = serializers.SerializerMethodField()
 
     def get_proveedor_validado(self, obj):
-        return bool(obj.agencia.nit or obj.agencia.rut or obj.agencia.rnt)
+        return bool(obj.agencia.documentos_verificados_admin)
+
+    def get_documentacion_registrada(self, obj):
+        return bool(
+            (obj.agencia.nit or '').strip()
+            or (obj.agencia.rut or '').strip()
+            or (obj.agencia.rnt or '').strip()
+        )
 
     def get_cupos_disponibles(self, obj):
         return calcular_cupos_disponibles(obj)
@@ -466,7 +585,8 @@ class SerializerCatalogoTour(serializers.ModelSerializer):
             'id', 'nombre', 'descripcion', 'precio', 'duracion',
             'ubicacion', 'ciudad', 'rating', 'num_calificaciones',
             'imagen_portada', 'nombre_agencia', 'agencia_id', 'nivel_riesgo', 'activo',
-            'categoria_paquete_nombre', 'categoria_paquete', 'proveedor_validado', 'reservas_totales',
+            'categoria_paquete_nombre', 'categoria_paquete',
+            'proveedor_validado', 'documentacion_registrada', 'reservas_totales',
             'fecha_realizacion', 'tipo_paquete', 'cupos_disponibles'
         ]
 
@@ -497,7 +617,11 @@ class SerializerCatalogoProducto(serializers.ModelSerializer):
     ventas_totales = serializers.SerializerMethodField()
 
     def get_ventas_totales(self, obj):
-        resultado = Detalles_Venta.objects.filter(producto=obj.id).aggregate(total=Sum('cantidad'))
+        resultado = (
+            Detalles_Venta.objects.filter(producto=obj.id, venta__estado_pago='Pagado')
+            .exclude(estado__in=['Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado', 'Devuelto'])
+            .aggregate(total=Sum('cantidad'))
+        )
         return resultado['total'] or 0
 
     def get_imagen_portada(self, obj):
@@ -509,12 +633,20 @@ class SerializerCatalogoProducto(serializers.ModelSerializer):
         return None
 
     proveedor_validado = serializers.SerializerMethodField()
+    documentacion_registrada = serializers.SerializerMethodField()
+
     def get_proveedor_validado(self, obj):
-        return bool(obj.proveedor.nit or obj.proveedor.rut)
+        return bool(obj.proveedor.documentos_verificados_admin)
+
+    def get_documentacion_registrada(self, obj):
+        return bool((obj.proveedor.nit or '').strip() or (obj.proveedor.rut or '').strip())
 
     def get_num_calificaciones(self, obj):
         from .models import ExperienciaCalificacion
-        return ExperienciaCalificacion.objects.filter(detalle_venta__producto=obj.id).count()
+        return ExperienciaCalificacion.objects.filter(
+            detalle_venta__producto=obj.id,
+            detalle_venta__venta__estado_pago='Pagado',
+        ).count()
 
     def get_descripcion_corta(self, obj):
         # Build a short description from caracteristicas JSON
@@ -547,7 +679,7 @@ class SerializerCatalogoProducto(serializers.ModelSerializer):
             'id', 'nombre', 'descripcion_corta', 'precio', 'stock',
             'disponible', 'tipo_catalogo', 'nombre_categoria',
             'imagen_portada', 'nombre_proveedor', 'proveedor_id', 'rating', 'num_calificaciones',
-            'marca', 'modelo', 'proveedor_validado', 'ventas_totales'
+            'marca', 'modelo', 'proveedor_validado', 'documentacion_registrada', 'ventas_totales'
         ]
 
 class SerializerDetalleProducto(serializers.ModelSerializer):
@@ -560,12 +692,19 @@ class SerializerDetalleProducto(serializers.ModelSerializer):
     ventas_totales = serializers.SerializerMethodField()
 
     def get_ventas_totales(self, obj):
-        resultado = Detalles_Venta.objects.filter(producto=obj.id).aggregate(total=Sum('cantidad'))
+        resultado = (
+            Detalles_Venta.objects.filter(producto=obj.id, venta__estado_pago='Pagado')
+            .exclude(estado__in=['Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado', 'Devuelto'])
+            .aggregate(total=Sum('cantidad'))
+        )
         return resultado['total'] or 0
 
     def get_num_calificaciones(self, obj):
         from .models import ExperienciaCalificacion
-        return ExperienciaCalificacion.objects.filter(detalle_venta__producto=obj.id).count()
+        return ExperienciaCalificacion.objects.filter(
+            detalle_venta__producto=obj.id,
+            detalle_venta__venta__estado_pago='Pagado',
+        ).count()
 
     def get_rating(self, obj):
         return obj.rating
@@ -763,16 +902,32 @@ class CarritoItemDetailSerializer(serializers.ModelSerializer):
         return None
 
     stock = serializers.SerializerMethodField()
+    disponible = serializers.SerializerMethodField()
+
     def get_stock(self, obj):
-        if obj.paquetes: return obj.paquetes.capacidad
-        if obj.producto: return obj.producto.stock
+        if obj.paquetes:
+            fecha_ref = obj.fecha_reserva or obj.paquetes.fecha_realizacion
+            return calcular_cupos_disponibles(obj.paquetes, fecha_ref)
+        if obj.producto:
+            return obj.producto.stock
         return 0
+
+    def get_disponible(self, obj):
+        if obj.paquetes:
+            if not obj.paquetes.activo:
+                return False
+            if obj.paquetes.tipo_paquete == 'fijo' and obj.paquetes.fecha_realizacion:
+                return obj.paquetes.fecha_realizacion >= timezone.localdate()
+            return True
+        if obj.producto:
+            return bool(obj.producto.disponible)
+        return False
 
     class Meta:
         model = Items
         fields = [
-            'id', 'tipo', 'item_id', 'nombre', 'precio', 'imagen', 'subtitulo', 
-            'fecha_reserva', 'tipo_paquete', 'fecha_realizacion', 'stock', 'cantidad'
+            'id', 'tipo', 'item_id', 'nombre', 'precio', 'imagen', 'subtitulo',
+            'fecha_reserva', 'tipo_paquete', 'fecha_realizacion', 'stock', 'disponible', 'cantidad'
         ]
 
 
@@ -786,7 +941,11 @@ class SerializerDetalleTour(serializers.ModelSerializer):
     cupos_disponibles = serializers.SerializerMethodField()
 
     def get_reservas_totales(self, obj):
-        resultado = Detalles_Venta.objects.filter(paquete=obj.id).aggregate(total=Sum('cantidad'))
+        resultado = (
+            Detalles_Venta.objects.filter(paquete=obj.id, venta__estado_pago='Pagado')
+            .exclude(estado__in=['Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado'])
+            .aggregate(total=Sum('cantidad'))
+        )
         return resultado['total'] or 0
 
     def get_cupos_disponibles(self, obj):
@@ -812,23 +971,55 @@ class SerializerDetalleTour(serializers.ModelSerializer):
 class AgenciaPerfilSerializer(serializers.ModelSerializer):
     """
     Lectura y actualización parcial del perfil de una Agencia.
-    - nit, rnt, rut → read_only (bloqueados).
+    - nit, rut      → inmutables una vez registrados.
+    - rnt           → editable solo tras 30 días desde su registro.
     - foto_url      → URL pública del logotipo en Cloudinary.
     - logotipo      → excluido de edición directa (se actualiza vía /perfil/foto/).
     """
     foto_url = serializers.SerializerMethodField()
+    foto_portada_url = serializers.SerializerMethodField()
+    documentacion_registrada = serializers.SerializerMethodField()
 
     def get_foto_url(self, obj):
         if obj.logotipo:
             return obj.logotipo.url
         return None
 
-    foto_portada_url = serializers.SerializerMethodField()
-
     def get_foto_portada_url(self, obj):
         if obj.foto_portada:
             return obj.foto_portada.url
         return None
+
+    def get_documentacion_registrada(self, obj):
+        return bool(
+            (obj.nit or '').strip()
+            or (obj.rut or '').strip()
+            or (obj.rnt or '').strip()
+        )
+
+    def validate_nit(self, value):
+        normalizado = _normalizar_doc_legal(value)
+        if normalizado and not NIT_RUT_REGEX.match(normalizado):
+            raise serializers.ValidationError(
+                'Ingresa un NIT válido (6 a 12 dígitos, con dígito de verificación opcional separado por guion).'
+            )
+        return normalizado
+
+    def validate_rut(self, value):
+        normalizado = _normalizar_doc_legal(value)
+        if normalizado and not NIT_RUT_REGEX.match(normalizado):
+            raise serializers.ValidationError(
+                'Ingresa un RUT válido (6 a 12 dígitos, con dígito de verificación opcional separado por guion).'
+            )
+        return normalizado
+
+    def validate_rnt(self, value):
+        normalizado = _normalizar_doc_legal(value)
+        if normalizado and not RNT_REGEX.match(normalizado):
+            raise serializers.ValidationError(
+                'Ingresa un RNT válido (4 a 10 dígitos numéricos).'
+            )
+        return normalizado
 
     def validate(self, attrs):
         instance = self.instance
@@ -836,69 +1027,99 @@ class AgenciaPerfilSerializer(serializers.ModelSerializer):
             # --- Regla: NIT y RUT son inmutables después de ser registrados ---
             for field in ['nit', 'rut']:
                 if field in attrs:
-                    current_val = getattr(instance, field)
-                    if current_val and current_val != attrs[field]:
+                    current_val = _normalizar_doc_legal(getattr(instance, field))
+                    new_val = attrs[field]
+                    if current_val and new_val is None:
+                        raise serializers.ValidationError({
+                            field: f"El {field.upper()} ya está registrado y no puede eliminarse ni modificarse."
+                        })
+                    if current_val and current_val != new_val:
                         raise serializers.ValidationError({
                             field: f"El {field.upper()} ya está registrado y no puede modificarse."
                         })
-            
-            # --- Regla para RNT: Inmutable durante 300 segundos (5 min) ---
+
+            # --- Regla para RNT: Inmutable durante 30 días ---
             if 'rnt' in attrs:
-                current_rnt = getattr(instance, 'rnt')
+                current_rnt = _normalizar_doc_legal(getattr(instance, 'rnt'))
                 nueva_rnt = attrs['rnt']
-                
+
+                if current_rnt and nueva_rnt is None:
+                    raise serializers.ValidationError({
+                        "rnt": "El RNT ya está registrado y no puede eliminarse."
+                    })
                 if current_rnt and current_rnt != nueva_rnt:
-                    # Si ya tiene RNT y está intentando cambiarlo
                     ahora = timezone.now()
                     referencia = instance.rnt_registrado_at or instance.date_joined
                     limite_edicion = referencia + timedelta(days=30)
-                    
+
                     if ahora <= limite_edicion:
                         delta = limite_edicion - ahora
                         dias = delta.days
                         horas = delta.seconds // 3600
                         raise serializers.ValidationError({
-                            "rnt": f"El RNT ya está verificado. Faltan {dias} días y {horas} horas para la próxima renovación obligatoria."
+                            "rnt": f"El RNT ya está registrado. Faltan {dias} días y {horas} horas para la próxima renovación obligatoria."
                         })
                     else:
-                        # Si ya pasó el tiempo, permitimos el cambio y actualizamos la fecha de registro
                         attrs['rnt_registrado_at'] = ahora
                 elif not current_rnt and nueva_rnt:
-                    # Es la primera vez que registra el RNT
                     attrs['rnt_registrado_at'] = timezone.now()
         return attrs
 
     class Meta:
         model = Agencia
         fields = [
-            'id', 'username', 'email', 'first_name', 'last_name',
+            'id', 'username', 'email', 'email_verificado', 'first_name', 'last_name',
             'nombre_agencia', 'numero_telefonico', 'descripcion',
             'informacion_contacto', 'horario_atencion',
             'nit', 'rnt', 'rut', 'rnt_registrado_at',
+            'documentos_verificados_admin', 'documentacion_registrada',
             'foto_url', 'foto_portada_url', 'date_joined',
         ]
-        read_only_fields = ['id', 'email', 'username', 'foto_url', 'foto_portada_url']
+        read_only_fields = [
+            'id', 'email', 'email_verificado', 'username',
+            'documentos_verificados_admin', 'rnt_registrado_at',
+            'foto_url', 'foto_portada_url', 'date_joined',
+        ]
 
 
 class ProveedorPerfilSerializer(serializers.ModelSerializer):
     """
     Lectura y actualización parcial del perfil de un Proveedor.
-    - nit, rut  → read_only (bloqueados).
+    - nit, rut  → inmutables una vez registrados.
     - foto_url  → URL pública de la foto de perfil en Cloudinary.
     """
     foto_url = serializers.SerializerMethodField()
+    foto_portada_url = serializers.SerializerMethodField()
+    documentacion_registrada = serializers.SerializerMethodField()
 
     def get_foto_url(self, obj):
         if obj.foto_perfil:
             return obj.foto_perfil.url
         return None
 
-    foto_portada_url = serializers.SerializerMethodField()
-
     def get_foto_portada_url(self, obj):
         if obj.foto_portada:
             return obj.foto_portada.url
         return None
+
+    def get_documentacion_registrada(self, obj):
+        return bool((obj.nit or '').strip() or (obj.rut or '').strip())
+
+    def validate_nit(self, value):
+        normalizado = _normalizar_doc_legal(value)
+        if normalizado and not NIT_RUT_REGEX.match(normalizado):
+            raise serializers.ValidationError(
+                'Ingresa un NIT válido (6 a 12 dígitos, con dígito de verificación opcional separado por guion).'
+            )
+        return normalizado
+
+    def validate_rut(self, value):
+        normalizado = _normalizar_doc_legal(value)
+        if normalizado and not NIT_RUT_REGEX.match(normalizado):
+            raise serializers.ValidationError(
+                'Ingresa un RUT válido (6 a 12 dígitos, con dígito de verificación opcional separado por guion).'
+            )
+        return normalizado
 
     def validate(self, attrs):
         instance = self.instance
@@ -906,8 +1127,13 @@ class ProveedorPerfilSerializer(serializers.ModelSerializer):
             # NIT y RUT inmutables después de ser registrados
             for field in ['nit', 'rut']:
                 if field in attrs:
-                    current_val = getattr(instance, field)
-                    if current_val and current_val != attrs[field]:
+                    current_val = _normalizar_doc_legal(getattr(instance, field))
+                    new_val = attrs[field]
+                    if current_val and new_val is None:
+                        raise serializers.ValidationError({
+                            field: f"El {field.upper()} ya está registrado y no puede eliminarse ni modificarse."
+                        })
+                    if current_val and current_val != new_val:
                         raise serializers.ValidationError({
                             field: f"El {field.upper()} ya está registrado y es inmutable para este perfil."
                         })
@@ -916,13 +1142,17 @@ class ProveedorPerfilSerializer(serializers.ModelSerializer):
     class Meta:
         model = Proveedor
         fields = [
-            'id', 'username', 'email', 'first_name', 'last_name',
+            'id', 'username', 'email', 'email_verificado', 'first_name', 'last_name',
             'nombre_empresa', 'numero_telefonico', 'descripcion',
             'informacion_contacto', 'horario_atencion',
             'nit', 'rut',
+            'documentos_verificados_admin', 'documentacion_registrada',
             'foto_url', 'foto_portada_url'
         ]
-        read_only_fields = ['id', 'email', 'username', 'foto_url', 'foto_portada_url']
+        read_only_fields = [
+            'id', 'email', 'email_verificado', 'username',
+            'documentos_verificados_admin', 'foto_url', 'foto_portada_url',
+        ]
 
 
 class TuristaPerfilSerializer(serializers.ModelSerializer):
@@ -959,11 +1189,11 @@ class TuristaPerfilSerializer(serializers.ModelSerializer):
     class Meta:
         model = Turista
         fields = [
-            'id', 'username', 'email', 'first_name', 'last_name',
+            'id', 'username', 'email', 'email_verificado', 'first_name', 'last_name',
             'fecha_nacimiento', 'numero_identidad', 'numero_telefonico',
             'foto_url', 'foto_portada_url',
         ]
-        read_only_fields = ['id', 'email', 'username', 'foto_url', 'foto_portada_url']
+        read_only_fields = ['id', 'email', 'email_verificado', 'username', 'foto_url', 'foto_portada_url']
 
 class ExperienciaEvidenciaSerializer(serializers.ModelSerializer):
     url = serializers.SerializerMethodField()

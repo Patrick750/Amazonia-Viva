@@ -62,8 +62,8 @@ class Command(BaseCommand):
                     
                     detalle = Detalles_Venta.objects.create(
                         venta=venta,
-                        paquete=paquete.id,
-                        producto=0,
+                        paquete=paquete,
+                        producto=None,
                         cantidad=cantidad,
                         precio_unitario=precio_u,
                         estado=random.choice(['Confirmado', 'Confirmado', 'Confirmado', 'Cancelado']) # Mayoría confirmados
@@ -74,7 +74,7 @@ class Command(BaseCommand):
                         ReservaFecha.objects.create(
                             paquete=paquete,
                             venta=venta,
-                            fecha=paquete.fecha_realizacion or (timezone.now().date() + timedelta(days=random.randint(5, 30))),
+                            fecha=paquete.fecha_realizacion or (timezone.localdate() + timedelta(days=random.randint(5, 30))),
                             cantidad=cantidad
                         )
                     
@@ -99,8 +99,8 @@ class Command(BaseCommand):
                     
                     Detalles_Venta.objects.create(
                         venta=venta,
-                        paquete=0,
-                        producto=producto.id,
+                        paquete=None,
+                        producto=producto,
                         cantidad=cantidad,
                         precio_unitario=precio_u,
                         estado=random.choice(['Entregado', 'Enviado', 'Pendiente de Empaque'])

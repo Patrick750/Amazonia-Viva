@@ -15,10 +15,20 @@ Including another URLconf
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
 from django.contrib import admin
+from django.http import HttpResponse
 from django.urls import path, include
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
+from autenticacion.throttles import AdminLoginThrottle
+
+
+def admin_login_throttled(request, *args, **kwargs):
+    if request.method == 'POST' and not AdminLoginThrottle().allow_request(request, None):
+        return HttpResponse('Demasiados intentos. Intente nuevamente en un minuto.', status=429)
+    return admin.site.login(request, *args, **kwargs)
+
 
 urlpatterns = [
+    path('admin/login/', admin_login_throttled),
     path('admin/', admin.site.urls),
     path('api/', include('autenticacion.urls')),
     path('api/schema/', SpectacularAPIView.as_view(), name='schema'),

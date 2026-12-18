@@ -9,7 +9,7 @@ const itemsCarrito = ref([]);
  * Si no hay usuario, usa una clave de invitado.
  */
 const getStorageKey = () => {
-    const email = localStorage.getItem('email');
+    const email = (localStorage.getItem('email') || '').trim().toLowerCase();
     return email ? `carrito_amazonia_${email}` : 'carrito_amazonia_invitado';
 };
 
@@ -72,21 +72,32 @@ export function useCarrito() {
         try {
             const res = await axios.get('api/carrito/');
             if (res.data && Array.isArray(res.data)) {
-                itemsCarrito.value = res.data.map(item => ({
-                    id: item.item_id, // ID del producto o paquete
-                    db_id: item.id,   // ID único de la fila en la tabla Items
-                    tipo: item.tipo,
-                    nombre: item.nombre,
-                    precio: item.precio,
-                    imagen: item.imagen,
-                    subtitulo: item.subtitulo,
-                    cantidad: item.cantidad || 1,
-                    seleccionado: true,
-                    fecha_reserva: item.fecha_reserva,
-                    tipo_paquete: item.tipo_paquete,
-                    fecha_realizacion: item.fecha_realizacion,
-                    uuid: crypto.randomUUID()
-                }));
+                const prevSeleccion = new Map(
+                    itemsCarrito.value.map(i => [`${i.tipo}:${i.id}`, i.seleccionado !== false])
+                );
+                itemsCarrito.value = res.data.map(item => {
+                    const clave = `${item.tipo}:${item.item_id}`;
+                    const stockParsed = item.stock !== null && item.stock !== undefined && !Number.isNaN(Number(item.stock))
+                        ? Number(item.stock)
+                        : null;
+                    return {
+                        id: item.item_id, // ID del producto o paquete
+                        db_id: item.id,   // ID único de la fila en la tabla Items
+                        tipo: item.tipo,
+                        nombre: item.nombre,
+                        precio: item.precio,
+                        imagen: item.imagen,
+                        subtitulo: item.subtitulo,
+                        cantidad: Math.max(1, Number(item.cantidad) || 1),
+                        seleccionado: prevSeleccion.has(clave) ? prevSeleccion.get(clave) : true,
+                        fecha_reserva: item.fecha_reserva || (item.tipo_paquete === 'fijo' ? (item.fecha_realizacion || null) : null),
+                        tipo_paquete: item.tipo_paquete,
+                        fecha_realizacion: item.fecha_realizacion,
+                        stock: stockParsed,
+                        disponible: item.disponible !== undefined ? Boolean(item.disponible) : true,
+                        uuid: crypto.randomUUID()
+                    };
+                });
             }
         } catch (e) {
 
@@ -100,25 +111,55 @@ export function useCarrito() {
     };
 
     const agregarItem = (item) => {
+        const incomingStock = item.stock !== null && item.stock !== undefined && !Number.isNaN(Number(item.stock))
+            ? Number(item.stock)
+            : null;
+
         // Agrupamos por ID y Tipo para evitar duplicados en la lista (tanto productos como paquetes)
         const yaExiste = itemsCarrito.value.find(
             i => i.id === item.id && i.tipo === item.tipo
         );
         
         if (yaExiste) {
-            // Si ya existe, simplemente incrementamos la cantidad
-            yaExiste.cantidad = (yaExiste.cantidad || 1) + 1;
+            if (incomingStock !== null) yaExiste.stock = incomingStock;
+            yaExiste.disponible = item.disponible ?? yaExiste.disponible ?? true;
+            if (item.fecha_reserva) yaExiste.fecha_reserva = item.fecha_reserva;
+
+            const maxStock = typeof yaExiste.stock === 'number' && Number.isFinite(yaExiste.stock)
+                ? yaExiste.stock
+                : null;
+            if (maxStock !== null && (yaExiste.cantidad || 1) >= maxStock) {
+                return false;
+            }
+
+            const anterior = yaExiste.cantidad || 1;
+            yaExiste.cantidad = anterior + 1;
             
             // Si tiene db_id, sincronizar con backend (opcional, pero recomendado para persistencia)
             if (yaExiste.db_id) {
                 axios.patch(`api/carrito/${yaExiste.db_id}/`, { cantidad: yaExiste.cantidad })
-                .catch(err => console.error('Error al sincronizar cantidad extra:', err));
+                .catch(err => {
+                    console.error('Error al sincronizar cantidad extra:', err);
+                    yaExiste.cantidad = anterior;
+                });
             }
+            return true;
         } else {
+            if (incomingStock !== null && incomingStock <= 0) {
+                return false;
+            }
             itemsCarrito.value = [
                 ...itemsCarrito.value,
-                { ...item, uuid: crypto.randomUUID(), cantidad: 1, seleccionado: true }
+                {
+                    ...item,
+                    stock: incomingStock,
+                    disponible: item.disponible ?? true,
+                    uuid: crypto.randomUUID(),
+                    cantidad: Math.max(1, Number(item.cantidad) || 1),
+                    seleccionado: true
+                }
             ];
+            return true;
         }
     };
 
@@ -141,28 +182,50 @@ export function useCarrito() {
     const actualizarCantidad = (uuid, nuevaCantidad) => {
         const item = itemsCarrito.value.find(i => i.uuid === uuid);
         if (item) {
-            const val = Math.max(1, Number(nuevaCantidad));
+            const parsed = Number(nuevaCantidad);
+            let val = Number.isFinite(parsed) ? Math.max(1, Math.trunc(parsed)) : 1;
+            if (typeof item.stock === 'number' && Number.isFinite(item.stock) && item.stock > 0) {
+                val = Math.min(val, item.stock);
+            }
+            const anterior = item.cantidad;
+            if (val === anterior) return;
             item.cantidad = val;
 
             // Sincronizar con backend
             if (item.db_id) {
                 axios.patch(`api/carrito/${item.db_id}/`, { cantidad: val })
-                .catch(err => console.error('Error al sincronizar cantidad:', err));
+                .catch(err => {
+                    console.error('Error al sincronizar cantidad:', err);
+                    item.cantidad = anterior;
+                });
             }
         }
     };
 
-    const actualizarFecha = (uuid, nuevaFecha) => {
+    const actualizarFecha = async (uuid, nuevaFecha) => {
         const item = itemsCarrito.value.find(i => i.uuid === uuid);
-        if (item) {
-            item.fecha_reserva = nuevaFecha;
-            
-            // Si tiene db_id, sincronizar con backend
-            if (item.db_id) {
-                axios.patch(`api/carrito/${item.db_id}/`, { fecha_reserva: nuevaFecha })
-                .catch(err => console.error('Error al sincronizar fecha:', err));
+        if (!item) return { ok: false, fechaActual: null };
+
+        const anterior = item.fecha_reserva;
+        const fechaNormalizada = nuevaFecha || null;
+        item.fecha_reserva = fechaNormalizada;
+
+        // Si tiene db_id y hay fecha válida, sincronizar con backend
+        if (item.db_id && fechaNormalizada) {
+            try {
+                await axios.patch(`api/carrito/${item.db_id}/`, { fecha_reserva: fechaNormalizada });
+                return { ok: true, fechaActual: item.fecha_reserva };
+            } catch (err) {
+                console.error('Error al sincronizar fecha:', err);
+                item.fecha_reserva = anterior;
+                return {
+                    ok: false,
+                    error: err?.response?.data?.error || err?.response?.data?.detail || 'No pudimos actualizar la fecha de la reserva.',
+                    fechaActual: anterior || null,
+                };
             }
         }
+        return { ok: true, fechaActual: item.fecha_reserva };
     };
 
     const vaciarCarrito = () => {

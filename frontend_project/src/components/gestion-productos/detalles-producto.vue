@@ -116,6 +116,10 @@ onUnmounted(stopAuto);
   <Teleport to="body">
     <!-- Overlay + Modal -->
     <div v-if="abrir && producto"
+      role="dialog"
+      aria-modal="true"
+      tabindex="-1"
+      @keydown.esc="emit('cerrar')"
       class="fixed inset-0 z-[70] flex items-center justify-center p-4 sm:p-6"
       @click.self="emit('cerrar')">
 
@@ -136,17 +140,19 @@ onUnmounted(stopAuto);
                 </div>
 
                 <!-- Flechas y Controles -->
-                <button @click.stop="prevSlide" class="absolute left-4 top-1/2 -translate-y-1/2 z-10 w-11 h-11 rounded-2xl bg-black/40 hover:bg-emerald-500 backdrop-blur-xl flex items-center justify-center text-white transition-all hover:scale-110 shadow-2xl opacity-0 group-hover:opacity-100 border border-white/10">
+                <button type="button" @click.stop="prevSlide" aria-label="Imagen anterior" class="absolute left-4 top-1/2 -translate-y-1/2 z-10 w-11 h-11 rounded-2xl bg-black/40 hover:bg-emerald-500 backdrop-blur-xl flex items-center justify-center text-white transition-all hover:scale-110 shadow-2xl sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 border border-white/10">
                     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg>
                 </button>
-                <button @click.stop="nextSlide" class="absolute right-4 top-1/2 -translate-y-1/2 z-10 w-11 h-11 rounded-2xl bg-black/40 hover:bg-emerald-500 backdrop-blur-xl flex items-center justify-center text-white transition-all hover:scale-110 shadow-2xl opacity-0 group-hover:opacity-100 border border-white/10">
+                <button type="button" @click.stop="nextSlide" aria-label="Imagen siguiente" class="absolute right-4 top-1/2 -translate-y-1/2 z-10 w-11 h-11 rounded-2xl bg-black/40 hover:bg-emerald-500 backdrop-blur-xl flex items-center justify-center text-white transition-all hover:scale-110 shadow-2xl sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 border border-white/10">
                     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
                 </button>
 
                 <!-- Dots indicadores -->
                 <div class="absolute bottom-6 sm:bottom-8 right-8 flex gap-2 z-10">
                     <button v-for="(img, i) in images" :key="'dot-'+i"
+                        type="button"
                         @click.stop="goToSlide(i)"
+                        :aria-label="`Ver imagen ${i + 1}`"
                         :class="['w-2.5 h-1 rounded-full transition-all duration-500', i === currentSlide ? 'bg-emerald-400 w-6 shadow-[0_0_10px_rgba(52,211,153,0.5)]' : 'bg-white/20 hover:bg-white/40']"
                     />
                 </div>
@@ -162,7 +168,7 @@ onUnmounted(stopAuto);
             <div class="absolute inset-0 bg-gradient-to-t from-[#0d2114] via-[#0d2114]/20 to-transparent"></div>
             
             <!-- Botón Cerrar -->
-            <button @click="emit('cerrar')" class="absolute top-6 right-6 w-11 h-11 flex items-center justify-center rounded-2xl bg-black/40 hover:bg-rose-500 backdrop-blur-xl text-white border border-white/10 transition-all z-20">
+            <button type="button" @click="emit('cerrar')" aria-label="Cerrar detalle" class="absolute top-6 right-6 w-11 h-11 flex items-center justify-center rounded-2xl bg-black/40 hover:bg-rose-500 backdrop-blur-xl text-white border border-white/10 transition-all z-20">
                 <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
             </button>
             

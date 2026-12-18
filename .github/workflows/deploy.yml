@@ -1,11 +1,7 @@
 name: Despliegue Automático Amazonia Viva
 
-# Produccion despliega la referencia versionada de main. La rama MEJ-003 puede
-# desplegarse directamente para validar los cambios antes de integrarlos.
+# Producción despliega únicamente desde la referencia versionada de main.
 on:
-  push:
-    branches:
-      - codex/mej-003-estandar-paquetes
   workflow_run:
     workflows: ['Version Bump on Merge']
     types: [completed]
@@ -46,14 +42,14 @@ jobs:
           --health-retries 5
     env:
       SECRET_KEY: ci-only-placeholder-key-with-more-than-fifty-characters-for-tests
-      DEBUG: 'true'
+      DEBUG: 'false'
       DATABASE_URL: postgresql://postgres:test-only-password@localhost:5432/amazonia_test
       CHECKOUT_MODE: disabled
       ALLOW_WITHDRAWALS: 'false'
     steps:
       - name: Descargar referencia versionada de produccion
         if: github.event_name == 'workflow_run'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@6b208ae046db98c579e843aa6e9af5b4efb0430a # v4.1.7
         with:
           name: versioned-reference
           github-token: ${{ github.token }}
@@ -76,7 +72,7 @@ jobs:
 
           [[ "$VERSIONED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
           case "$DEPLOY_BRANCH" in
-            main|codex/mej-003-estandar-paquetes) ;;
+            main) ;;
             *)
               echo "Rama de despliegue no autorizada: $DEPLOY_BRANCH"
               exit 1
@@ -85,10 +81,10 @@ jobs:
 
           printf 'sha=%s\n' "$VERSIONED_SHA" >> "$GITHUB_OUTPUT"
           printf 'branch=%s\n' "$DEPLOY_BRANCH" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ steps.release.outputs.sha }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
@@ -98,7 +94,7 @@ jobs:
       - run: python manage.py makemigrations --check --dry-run
       - run: python manage.py test autenticacion --noinput
       - run: DEBUG=false python manage.py check --deploy --tag security --fail-level WARNING
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
           node-version: '24'
           cache: npm
@@ -111,60 +107,95 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-    # 2. Clona tu código en el servidor de GitHub
     - name: Obtener el código
-      uses: actions/checkout@v4
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       with:
         ref: ${{ needs.verify.outputs.release_sha }}
 
-    # 3. Inicia sesión en Docker Hub
     - name: Login en Docker Hub
-      uses: docker/login-action@v3
+      uses: docker/login-action@9780b0c442fcf11175811f0cfba87053b4f53bcb # v3.3.0
       with:
         username: ${{ secrets.DOCKER_USERNAME }}
         password: ${{ secrets.DOCKER_PASSWORD }}
 
-    # 4. Construye y sube el Backend a Docker Hub
     - name: Build y Push Backend
-      uses: docker/build-push-action@v5
+      uses: docker/build-push-action@ca87b5914be1b8c5f89c51c4e1c94d0c91899144 # v6.15.0
       with:
         context: .
         push: true
         file: ./amazoniaviva/Dockerfile
-        tags: ${{ secrets.DOCKER_USERNAME }}/amazoniaviva_backend:latest
+        tags: |
+          ${{ secrets.DOCKER_USERNAME }}/amazoniaviva_backend:latest
+          ${{ secrets.DOCKER_USERNAME }}/amazoniaviva_backend:sha-${{ needs.verify.outputs.release_sha }}
 
-    # 5. Construye y sube el Frontend a Docker Hub
     - name: Build y Push Frontend
-      uses: docker/build-push-action@v5
+      uses: docker/build-push-action@ca87b5914be1b8c5f89c51c4e1c94d0c91899144 # v6.15.0
       with:
         context: ./frontend_project
         push: true
-        tags: ${{ secrets.DOCKER_USERNAME }}/amazoniaviva_frontend:latest
+        file: ./frontend_project/Dockerfile
+        build-args: |
+          VITE_API_URL=${{ vars.VITE_API_URL || 'https://api.adsoproject.dev/' }}
+          VITE_CORPORATE_LEGAL_NAME=${{ vars.VITE_CORPORATE_LEGAL_NAME || 'Amazonia Viva' }}
+          VITE_CORPORATE_NIT=${{ vars.VITE_CORPORATE_NIT || '' }}
+          VITE_CORPORATE_RNT=${{ vars.VITE_CORPORATE_RNT || '' }}
+          VITE_SUPPORT_EMAIL=${{ vars.VITE_SUPPORT_EMAIL || '' }}
+          VITE_PRIVACY_EMAIL=${{ vars.VITE_PRIVACY_EMAIL || '' }}
+          VITE_SUPPORT_PHONE=${{ vars.VITE_SUPPORT_PHONE || '' }}
+          VITE_CORPORATE_CITY=${{ vars.VITE_CORPORATE_CITY || 'Leticia, Amazonas - Colombia' }}
+          VITE_SOCIAL_INSTAGRAM=${{ vars.VITE_SOCIAL_INSTAGRAM || '' }}
+          VITE_SOCIAL_FACEBOOK=${{ vars.VITE_SOCIAL_FACEBOOK || '' }}
+          VITE_SOCIAL_YOUTUBE=${{ vars.VITE_SOCIAL_YOUTUBE || '' }}
+        tags: |
+          ${{ secrets.DOCKER_USERNAME }}/amazoniaviva_frontend:latest
+          ${{ secrets.DOCKER_USERNAME }}/amazoniaviva_frontend:sha-${{ needs.verify.outputs.release_sha }}
 
-    # 6. Se conecta al VPS y actualiza los contenedores
     - name: Desplegar en el VPS
-      uses: appleboy/ssh-action@master
+      uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
       with:
         host: ${{ secrets.VPS_HOST }}
         username: ${{ secrets.VPS_USERNAME }}
         key: ${{ secrets.VPS_SSH_KEY }}
-        # Estos son los comandos que GitHub ejecutará dentro de tu VPS:
         script: |
           set -euo pipefail
           cd ~/Amazonia-Viva
           DEPLOY_BRANCH="${{ needs.verify.outputs.deploy_branch }}"
           RELEASE_SHA="${{ needs.verify.outputs.release_sha }}"
+          [ "$DEPLOY_BRANCH" = "main" ] || exit 1
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+
           git fetch --prune origin "+refs/heads/$DEPLOY_BRANCH:refs/remotes/origin/$DEPLOY_BRANCH"
           git checkout -f -B "$DEPLOY_BRANCH" "$RELEASE_SHA"
           git branch --set-upstream-to="origin/$DEPLOY_BRANCH" "$DEPLOY_BRANCH"
+          [ "$(git rev-parse HEAD)" = "$RELEASE_SHA" ] || exit 1
 
-          echo "Actualizando imagenes y preparando la base de datos"
+          echo "Actualizando imagenes y levantando base de datos y respaldos"
           docker compose pull
-          docker compose up -d db
-          docker compose run --rm backend python manage.py migrate --noinput
-          docker compose run --rm backend python manage.py seed_estandar_paquetes
+          docker compose up -d --wait db backup
 
-          echo "Actualizando servicios de aplicacion"
-          docker compose up -d --build
+          TS=$(date -u +%Y%m%dT%H%M%SZ)
+          BACKUP_FILE="/backups/pre_deploy_${TS}_${RELEASE_SHA:0:7}.dump"
+          echo "Tomando respaldo previo a migraciones: $BACKUP_FILE"
+          docker compose exec -T backup sh -eu -c "
+            export PGPASSWORD=\"\${POSTGRES_PASSWORD}\"
+            TMP=\"${BACKUP_FILE}.tmp\"
+            pg_dump -h db -p 5432 -U \"\${POSTGRES_USER}\" -d \"\${POSTGRES_DB}\" -Fc -Z 6 -f \"\$TMP\"
+            test -s \"\$TMP\"
+            mv \"\$TMP\" \"${BACKUP_FILE}\"
+            ls -lh \"${BACKUP_FILE}\"
+          "
+
+          echo "Aplicando migraciones y catálogos idempotentes"
+          docker compose run --rm backend python manage.py migrate --noinput
+          docker compose run --rm backend test -f /app/staticfiles/staticfiles.json
+          docker compose run --rm backend python manage.py seed_groups
+          docker compose run --rm backend python manage.py seed_actividades
+          docker compose run --rm backend python manage.py seed_estandar_paquetes
+          docker compose run --rm backend python manage.py seed_categorias_paquetes
+          docker compose run --rm backend python manage.py seed_categorias_productos
+
+          echo "Actualizando servicios de aplicación sin reconstruir en VPS"
+          docker compose up -d --wait --no-build --remove-orphans
           docker compose exec -T backend python manage.py check --deploy --tag security --fail-level WARNING
+          docker compose exec -T frontend wget -q -O /dev/null http://127.0.0.1:80/healthz
           docker image prune -f

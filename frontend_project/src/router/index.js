@@ -1,8 +1,8 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import signup from '@/views/signup.vue'
 import login from '@/views/login.vue'
-import paneles from '@/components/paneles.vue'
 import dashboard from '@/components/dashboard.vue'
+import { obtenerRedirectSeguro } from '@/utils/safeRedirect'
 import paquetes from '@/views/paquetes.vue'
 import productos from '@/views/productos.vue'
 import catalogo from '@/views/catalogo.vue'
@@ -41,29 +41,57 @@ const router = createRouter({
       component: login,
     },
     {
+      path: '/auth/verificar-email',
+      name: 'auth_verificar_email',
+      component: () => import('@/views/verificar-email.vue'),
+    },
+    {
+      path: '/auth/recuperar-password',
+      name: 'auth_recuperar_password',
+      component: () => import('@/views/recuperar-password.vue'),
+    },
+    {
+      path: '/auth/restablecer-password',
+      name: 'auth_restablecer_password',
+      component: () => import('@/views/restablecer-password.vue'),
+    },
+    {
+      path: '/terminos',
+      name: 'terminos',
+      component: () => import('@/views/terminos.vue'),
+    },
+    {
+      path: '/privacidad',
+      name: 'privacidad',
+      component: () => import('@/views/privacidad.vue'),
+    },
+    {
       path:'/panel',
-      name:'panel',
-      component: paneles,
+      redirect: '/panel/dashboard',
     },
     {
       path:'/panel/dashboard',
       name:'dashboard',
       component: dashboard,
+      meta: { requiresAuth: true, roles: ['agencia', 'proveedor'] },
     },
     {
       path:'/panel/gestion-paquetes',
       name:'gestionpaqutes',
       component: paquetes,
+      meta: { requiresAuth: true, roles: ['agencia'] },
     },
     {
       path:'/panel/recorridos',
       name:'recorridos_agencia',
       component: () => import('@/views/recorridos-agencia.vue'),
+      meta: { requiresAuth: true, roles: ['agencia'] },
     },
     {
       path:'/panel/mi-recorrido',
       name:'mi_recorrido',
       component: () => import('@/views/mi-recorrido.vue'),
+      meta: { requiresAuth: true, roles: ['turista'] },
     },
     {
       path:'/estandar-paquetes',
@@ -104,7 +132,7 @@ const router = createRouter({
       path: '/mis-favoritos',
       name: 'mis_favoritos',
       component: MisFavoritos,
-      meta: { requiresAuth: true }
+      meta: { requiresAuth: true, roles: ['turista', 'agencia'] }
     },
     {
       path: '/carrito',
@@ -175,13 +203,13 @@ const router = createRouter({
       path: '/panel/compras',
       name: 'mis_compras_agencia',
       component: MisProductosTurista,
-      meta: { requiresAuth: true },
+      meta: { requiresAuth: true, roles: ['agencia'] },
     },
     {
       path: '/panel/mis-productos',
       name: 'mis_productos_turista',
       component: MisProductosTurista,
-      meta: { requiresAuth: true },
+      meta: { requiresAuth: true, roles: ['turista'] },
     },
     {
       path: '/panel/gestion-ventas',
@@ -195,6 +223,11 @@ const router = createRouter({
       component: Liquidacion,
       meta: { requiresAuth: true, roles: ['agencia', 'proveedor'] },
     },
+    {
+      path: '/:pathMatch(.*)*',
+      name: 'not_found',
+      component: () => import('@/views/NotFound.vue'),
+    },
   ],
   scrollBehavior(to, from, savedPosition) {
     // Siempre desplazar al inicio de la página en cada navegación
@@ -207,58 +240,58 @@ router.beforeEach((to, from, next) => {
   const token = localStorage.getItem('token')
   const rol = localStorage.getItem('rol')
 
-  const publicPaths = ['/', '/auth/login', '/auth/signup', '/catalogo', '/estandar-paquetes']
-  const isPublic = publicPaths.includes(to.path) || to.path.startsWith('/catalogo/') || to.name === 'perfil_publico'
+  const publicPaths = [
+    '/',
+    '/auth/login',
+    '/auth/signup',
+    '/auth/verificar-email',
+    '/auth/recuperar-password',
+    '/auth/restablecer-password',
+    '/catalogo',
+    '/estandar-paquetes',
+    '/terminos',
+    '/privacidad',
+  ]
+  const isPublic = publicPaths.includes(to.path)
+    || to.path.startsWith('/catalogo/')
+    || to.name === 'perfil_publico'
+    || to.name === 'not_found'
 
-  // Si no está autenticado y no es una ruta pública, al inicio
+  // Si no está autenticado y no es una ruta pública, redirigir a login preservando ?redirect=
   if (!token || !rol) {
     if (!isPublic) {
-      return next('/')
+      return next({
+        path: '/auth/login',
+        query: { redirect: to.fullPath },
+      })
     }
     return next()
   }
 
-  // Si está autenticado e intenta ir a login/signup, al inicio
+  // Si está autenticado e intenta ir a login/signup, al destino seguro o inicio
   if (['/auth/login', '/auth/signup'].includes(to.path)) {
-    return next('/')
+    const destino = to.path === '/auth/login'
+      ? obtenerRedirectSeguro(to.query.redirect, '/')
+      : '/'
+    return next(destino)
   }
 
-  // Restricciones de rutas con meta.requiresAuth
+  // Restricciones de rutas con meta.requiresAuth y meta.roles
   if (to.meta?.requiresAuth) {
-    if (!token || !rol) return next('/')
-    
+    if (!token || !rol) {
+      return next({
+        path: '/auth/login',
+        query: { redirect: to.fullPath },
+      })
+    }
+
     // Verificación de roles insensible a mayúsculas
     if (to.meta.roles) {
-      const allowedRoles = to.meta.roles.map(r => r.toLowerCase());
+      const allowedRoles = to.meta.roles.map(r => r.toLowerCase())
       if (!allowedRoles.includes(rol.toLowerCase())) {
         return next('/')
       }
     }
-  }
-
-  // Restricciones de Panel para usuarios autenticados
-  const rolLower = rol.toLowerCase();
-  
-  if (to.path === '/panel' || to.path === '/panel/dashboard') {
-    if (rolLower === 'turista') {
-      return next('/')
-    }
-  }
-
-  if ((to.path.startsWith('/panel/gestion-paquetes') || to.path === '/panel/recorridos') && rolLower !== 'agencia') {
-    return next('/')
-  }
-
-  if (to.path === '/panel/mi-recorrido' && rolLower !== 'turista') {
-    return next('/')
-  }
-
-  if (to.path === '/panel/productos' && rolLower !== 'proveedor') {
-    return next('/')
-  }
-
-  if (to.path === '/panel/gestion-reservas' && !['agencia', 'proveedor'].includes(rolLower)) {
-    return next('/')
   }
 
   return next()

@@ -1,8 +1,11 @@
 import csv
 import io
 import json
+import re
 from datetime import date
+from xml.sax.saxutils import escape
 from django.http import HttpResponse
+from django.utils import timezone
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
 from .permissions import IsAgencia, IsProveedor
@@ -18,6 +21,19 @@ from reportlab.lib import colors
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
 from reportlab.lib.styles import getSampleStyleSheet
 
+def _parse_int32_id(val):
+    if isinstance(val, (bool, float)):
+        return None
+    if isinstance(val, int):
+        return val if 1 <= val <= 2147483647 else None
+    if isinstance(val, str):
+        cleaned = val.strip()
+        if cleaned.isascii() and cleaned.isdigit():
+            parsed = int(cleaned)
+            return parsed if 1 <= parsed <= 2147483647 else None
+    return None
+
+
 class ExportarManifiestoAgenciaAPIView(APIView):
     """
     POST /api/agencia/gestion-logistica/exportar/
@@ -26,26 +42,64 @@ class ExportarManifiestoAgenciaAPIView(APIView):
     permission_classes = [IsAgencia]
 
     def post(self, request):
+        if not isinstance(request.data, dict):
+            return HttpResponse(json.dumps({'error': 'Formato de solicitud inválido.'}), status=400, content_type='application/json')
+
         paquete_id = request.data.get('paquete_id')
         fecha = request.data.get('fecha')
         mes = request.data.get('mes') # Formato YYYY-MM
-        formato = request.data.get('formato', 'XLS').upper()
+        raw_formato = request.data.get('formato', 'XLS')
+        if raw_formato is not None and not isinstance(raw_formato, str):
+            return HttpResponse(json.dumps({'error': 'Formato no soportado.'}), status=400, content_type='application/json')
+        formato = (raw_formato or 'XLS').strip().upper()
+        if formato not in ('CSV', 'XLS', 'PDF'):
+            return HttpResponse(json.dumps({'error': 'Formato no soportado.'}), status=400, content_type='application/json')
 
         if not paquete_id or (not fecha and not mes):
             return HttpResponse(json.dumps({'error': 'Paquete y periodo (fecha o mes) son requeridos.'}), status=400, content_type='application/json')
 
-        paquete = get_object_or_404(PaqueteTuristico, pk=paquete_id, agencia_id=request.user.pk)
+        paquete_pk = _parse_int32_id(paquete_id)
+        if paquete_pk is None:
+            return HttpResponse(json.dumps({'error': 'Identificador de paquete inválido.'}), status=400, content_type='application/json')
+
+        paquete = get_object_or_404(PaqueteTuristico, pk=paquete_pk, agencia_id=request.user.pk)
+        excluidos_ids = Detalles_Venta.objects.filter(
+            paquete=paquete,
+            venta__estado_pago='Pagado',
+            estado__in=['Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado'],
+        ).values('venta_id')
         
         if mes:
             try:
-                y, m = map(int, mes.split('-'))
-                reservas_fecha = ReservaFecha.objects.filter(paquete=paquete, fecha__year=y, fecha__month=m).select_related('venta', 'venta__usuario')
-                periodo_label = f"Mes_{mes}"
-            except:
+                if not isinstance(mes, str):
+                    raise ValueError
+                parts = mes.strip().split('-')
+                if len(parts) != 2 or not all(p.isascii() and p.isdigit() for p in parts):
+                    raise ValueError
+                y, m = int(parts[0]), int(parts[1])
+                if not (1900 <= y <= 9999 and 1 <= m <= 12):
+                    raise ValueError
+                reservas_fecha = (
+                    ReservaFecha.objects.filter(paquete=paquete, venta__estado_pago='Pagado', fecha__year=y, fecha__month=m)
+                    .exclude(venta_id__in=excluidos_ids)
+                    .select_related('venta', 'venta__usuario')
+                )
+                periodo_label = f"Mes_{y:04d}-{m:02d}"
+            except (ValueError, TypeError):
                 return HttpResponse(json.dumps({'error': 'Formato de mes inválido (esperado YYYY-MM).'}), status=400, content_type='application/json')
         else:
-            reservas_fecha = ReservaFecha.objects.filter(paquete=paquete, fecha=fecha).select_related('venta', 'venta__usuario')
-            periodo_label = f"Fecha_{fecha}"
+            try:
+                if not isinstance(fecha, str):
+                    raise ValueError
+                fecha_obj = date.fromisoformat(fecha.strip())
+            except (ValueError, TypeError):
+                return HttpResponse(json.dumps({'error': 'Formato de fecha inválido (esperado YYYY-MM-DD).'}), status=400, content_type='application/json')
+            reservas_fecha = (
+                ReservaFecha.objects.filter(paquete=paquete, venta__estado_pago='Pagado', fecha=fecha_obj)
+                .exclude(venta_id__in=excluidos_ids)
+                .select_related('venta', 'venta__usuario')
+            )
+            periodo_label = f"Fecha_{fecha_obj.isoformat()}"
 
         if not reservas_fecha.exists():
             return HttpResponse(json.dumps({'error': f'No hay pasajeros registrados para este periodo ({mes if mes else fecha}).'}), status=404, content_type='application/json')
@@ -90,7 +144,7 @@ class ExportarManifiestoAgenciaAPIView(APIView):
                 det_item = res.venta.detalles_venta.filter(paquete=paquete.id).first()
                 p_unit = float(det_item.precio_unitario) if det_item else 0.0
                 estado_item = det_item.estado if det_item else 'Confirmado'
-                fecha_v = res.venta.fecha.strftime('%Y-%m-%d %H:%M') if res.venta.fecha else 'S/F'
+                fecha_v = timezone.localtime(res.venta.fecha).strftime('%Y-%m-%d %H:%M') if res.venta.fecha else 'S/F'
 
                 turistas_data.append({
                     'fecha': fecha_v,
@@ -124,32 +178,92 @@ class ExportarDespachoProveedorAPIView(APIView):
     permission_classes = [IsProveedor]
 
     def post(self, request):
+        if not isinstance(request.data, dict):
+            return HttpResponse(json.dumps({'error': 'Formato de solicitud inválido.'}), status=400, content_type='application/json')
+
         producto_id = request.data.get('paquete_id') # Mantenemos el nombre del campo por compatibilidad con el front
         fecha = request.data.get('fecha')
         mes = request.data.get('mes') # Formato YYYY-MM
-        formato = request.data.get('formato', 'XLS').upper()
+        raw_formato = request.data.get('formato', 'XLS')
+        if raw_formato is not None and not isinstance(raw_formato, str):
+            return HttpResponse(json.dumps({'error': 'Formato no soportado.'}), status=400, content_type='application/json')
+        formato = (raw_formato or 'XLS').strip().upper()
+        if formato not in ('CSV', 'XLS', 'PDF'):
+            return HttpResponse(json.dumps({'error': 'Formato no soportado.'}), status=400, content_type='application/json')
         detalles_ids = request.data.get('detalles_ids')
 
-        if detalles_ids:
-            detalles = Detalles_Venta.objects.filter(id__in=detalles_ids, producto__proveedor_id=request.user.pk).select_related('venta', 'venta__usuario', 'producto')
+        if detalles_ids is not None:
+            if (
+                not isinstance(detalles_ids, list)
+                or not (1 <= len(detalles_ids) <= 5000)
+                or not all(not isinstance(x, bool) and isinstance(x, int) and 1 <= x <= 2147483647 for x in detalles_ids)
+            ):
+                return HttpResponse(
+                    json.dumps({'error': 'detalles_ids debe ser una lista de enteros positivos.'}),
+                    status=400,
+                    content_type='application/json',
+                )
+            detalles = (
+                Detalles_Venta.objects.filter(
+                    id__in=detalles_ids,
+                    producto__proveedor_id=request.user.pk,
+                    venta__estado_pago='Pagado',
+                )
+                .exclude(estado__in=['Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado', 'Devuelto'])
+                .select_related('venta', 'venta__usuario', 'producto')
+            )
             periodo_label = "Personalizado"
             producto = None
         else:
             if not producto_id or (not fecha and not mes):
                 return HttpResponse(json.dumps({'error': 'Producto y periodo (fecha o mes) son requeridos.'}), status=400, content_type='application/json')
 
-            producto = get_object_or_404(Productos, pk=producto_id, proveedor_id=request.user.pk)
+            producto_pk = _parse_int32_id(producto_id)
+            if producto_pk is None:
+                return HttpResponse(json.dumps({'error': 'Identificador de producto inválido.'}), status=400, content_type='application/json')
+
+            producto = get_object_or_404(Productos, pk=producto_pk, proveedor_id=request.user.pk)
             
             if mes:
                 try:
-                    y, m = map(int, mes.split('-'))
-                    detalles = Detalles_Venta.objects.filter(producto=producto_id, venta__fecha__year=y, venta__fecha__month=m).select_related('venta', 'venta__usuario', 'producto')
-                    periodo_label = f"Mes_{mes}"
-                except:
+                    if not isinstance(mes, str):
+                        raise ValueError
+                    parts = mes.strip().split('-')
+                    if len(parts) != 2 or not all(p.isascii() and p.isdigit() for p in parts):
+                        raise ValueError
+                    y, m = int(parts[0]), int(parts[1])
+                    if not (1900 <= y <= 9999 and 1 <= m <= 12):
+                        raise ValueError
+                    detalles = (
+                        Detalles_Venta.objects.filter(
+                            producto=producto,
+                            venta__estado_pago='Pagado',
+                            venta__fecha__year=y,
+                            venta__fecha__month=m,
+                        )
+                        .exclude(estado__in=['Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado', 'Devuelto'])
+                        .select_related('venta', 'venta__usuario', 'producto')
+                    )
+                    periodo_label = f"Mes_{y:04d}-{m:02d}"
+                except (ValueError, TypeError):
                     return HttpResponse(json.dumps({'error': 'Formato de mes inválido.'}), status=400, content_type='application/json')
             else:
-                detalles = Detalles_Venta.objects.filter(producto=producto_id, venta__fecha__date=fecha).select_related('venta', 'venta__usuario', 'producto')
-                periodo_label = f"Fecha_{fecha}"
+                try:
+                    if not isinstance(fecha, str):
+                        raise ValueError
+                    fecha_obj = date.fromisoformat(fecha.strip())
+                except (ValueError, TypeError):
+                    return HttpResponse(json.dumps({'error': 'Formato de fecha inválido (esperado YYYY-MM-DD).'}), status=400, content_type='application/json')
+                detalles = (
+                    Detalles_Venta.objects.filter(
+                        producto=producto,
+                        venta__estado_pago='Pagado',
+                        venta__fecha__date=fecha_obj,
+                    )
+                    .exclude(estado__in=['Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado', 'Devuelto'])
+                    .select_related('venta', 'venta__usuario', 'producto')
+                )
+                periodo_label = f"Fecha_{fecha_obj.isoformat()}"
 
         if not detalles.exists():
             return HttpResponse(json.dumps({'error': f'No hay pedidos para exportar.'}), status=404, content_type='application/json')
@@ -169,19 +283,25 @@ class ExportarDespachoProveedorAPIView(APIView):
                 telefono = usr.agencia.numero_telefonico or 'S/R'
             elif hasattr(usr, 'turista'):
                 tipo_u = 'Turista'
-                id_u = usr.turista.numero_identidad
+                id_u = usr.turista.numero_identidad or 'N/A'
                 telefono = usr.turista.numero_telefonico or 'S/R'
             
-            item_nombre = det.producto.nombre if hasattr(det, 'producto') and det.producto else (producto.nombre if producto else 'Varios Productos')
+            item_nombre = det.producto.nombre if det.producto else (producto.nombre if producto else 'Varios Productos')
+            envio_tel = det.venta.envio_telefono or telefono
+            envio_dir = ', '.join(p for p in (det.venta.envio_direccion, det.venta.envio_apto) if p)
             
             clientes_data.append({
-                'fecha': det.venta.fecha.strftime('%Y-%m-%d %H:%M') if det.venta.fecha else 'S/F',
+                'fecha': timezone.localtime(det.venta.fecha).strftime('%Y-%m-%d %H:%M') if det.venta.fecha else 'S/F',
                 'referencia': f"TRX-{det.venta.id}",
                 'nombre': nombre_u,
                 'identificacion': id_u,
                 'tipo': tipo_u,
                 'correo': usr.email,
-                'telefono': telefono,
+                'telefono': envio_tel,
+                'envio_nombre': det.venta.envio_nombre or nombre_u,
+                'envio_telefono': envio_tel,
+                'envio_direccion': envio_dir,
+                'envio_ciudad': det.venta.envio_ciudad,
                 'item': item_nombre,
                 'cantidad': det.cantidad,
                 'precio_unitario': float(det.precio_unitario or 0),
@@ -193,46 +313,68 @@ class ExportarDespachoProveedorAPIView(APIView):
             filename = f"Despacho_Personalizado_{len(detalles_ids)}_regs"
             service_name = "Varios Productos"
         else:
-            filename = f"Despacho_{producto.nombre.replace(' ', '_')}_{periodo_label}"
+            safe_prod = re.sub(r'[^A-Za-z0-9._-]+', '_', str(producto.nombre or 'producto')).strip('._') or 'producto'
+            filename = f"Despacho_{safe_prod}_{periodo_label}"
             service_name = producto.nombre
 
         return self._generar_reporte(clientes_data, filename, formato, service_name, mes if mes else fecha or "N/A")
 
     def _generar_reporte(self, data, filename, formato, service_name, fecha):
-        if formato == 'CSV': return ExportarManifiestoBase()._export_csv(data, filename)
-        elif formato == 'XLS': return ExportarManifiestoBase()._export_xlsx(data, filename, service_name, fecha)
-        elif formato == 'PDF': return ExportarManifiestoBase()._export_pdf(data, filename, service_name, fecha)
+        base = ExportarManifiestoBase()
+        if formato == 'CSV': return base._export_csv(data, filename, include_shipping=True)
+        elif formato == 'XLS': return base._export_xlsx(data, filename, service_name, fecha, include_shipping=True)
+        elif formato == 'PDF': return base._export_pdf(data, filename, service_name, fecha, include_shipping=True)
         return HttpResponse(json.dumps({'error': 'Formato no soportado.'}), status=400, content_type='application/json')
 
 class ExportarVentasGlobalesMensualAPIView(APIView):
     """
     POST /api/proveedor/gestion-logistica/exportar-global/
-    Exporta el reporte consolidado de TODAS las ventas del proveedor para un mes.
-    Contiene registros en cualquier estado.
+    Exporta el reporte consolidado de TODAS las ventas pagadas del proveedor para un mes.
     """
     permission_classes = [IsProveedor]
 
     def post(self, request):
+        if not isinstance(request.data, dict):
+            return HttpResponse(json.dumps({'error': 'Formato de solicitud inválido.'}), status=400, content_type='application/json')
+
         mes = request.data.get('mes') # Formato YYYY-MM
-        formato = request.data.get('formato', 'XLS').upper()
+        raw_formato = request.data.get('formato', 'XLS')
+        if raw_formato is not None and not isinstance(raw_formato, str):
+            return HttpResponse(json.dumps({'error': 'Formato no soportado.'}), status=400, content_type='application/json')
+        formato = (raw_formato or 'XLS').strip().upper()
+        if formato not in ('CSV', 'XLS', 'PDF'):
+            return HttpResponse(json.dumps({'error': 'Formato no soportado.'}), status=400, content_type='application/json')
 
         if not mes:
             return HttpResponse(json.dumps({'error': 'El mes es requerido para el reporte consolidado.'}), status=400, content_type='application/json')
 
         try:
-            y, m = map(int, mes.split('-'))
-        except:
+            if not isinstance(mes, str):
+                raise ValueError
+            parts = mes.strip().split('-')
+            if len(parts) != 2 or not all(p.isascii() and p.isdigit() for p in parts):
+                raise ValueError
+            y, m = int(parts[0]), int(parts[1])
+            if not (1900 <= y <= 9999 and 1 <= m <= 12):
+                raise ValueError
+        except (ValueError, TypeError):
             return HttpResponse(json.dumps({'error': 'Formato de mes inválido.'}), status=400, content_type='application/json')
 
         # 1. Obtener todos los IDs de productos del proveedor
         mis_productos_ids = Productos.objects.filter(proveedor_id=request.user.pk).values_list('id', flat=True)
         
-        # 2. Obtener todos los detalles de venta de esos productos en ese mes
-        detalles = Detalles_Venta.objects.filter(
-            producto__in=mis_productos_ids,
-            venta__fecha__year=y,
-            venta__fecha__month=m
-        ).select_related('venta', 'venta__usuario').order_by('-venta__fecha')
+        # 2. Obtener los detalles de venta pagados de esos productos en ese mes
+        detalles = (
+            Detalles_Venta.objects.filter(
+                producto__in=mis_productos_ids,
+                venta__estado_pago='Pagado',
+                venta__fecha__year=y,
+                venta__fecha__month=m,
+            )
+            .exclude(estado__in=['Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado', 'Devuelto'])
+            .select_related('venta', 'venta__usuario')
+            .order_by('-venta__fecha')
+        )
 
         if not detalles.exists():
             return HttpResponse(json.dumps({'error': f'No hay registros para el mes {mes}.'}), status=404, content_type='application/json')
@@ -255,53 +397,76 @@ class ExportarVentasGlobalesMensualAPIView(APIView):
                 telefono = usr.agencia.numero_telefonico or 'S/R'
             elif hasattr(usr, 'turista'):
                 tipo_u = 'Turista'
-                id_u = usr.turista.numero_identidad
+                id_u = usr.turista.numero_identidad or 'N/A'
                 telefono = usr.turista.numero_telefonico or 'S/R'
+
+            envio_tel = det.venta.envio_telefono or telefono
+            envio_dir = ', '.join(p for p in (det.venta.envio_direccion, det.venta.envio_apto) if p)
             
             report_data.append({
-                'fecha': det.venta.fecha.strftime('%Y-%m-%d %H:%M') if det.venta.fecha else 'S/F',
+                'fecha': timezone.localtime(det.venta.fecha).strftime('%Y-%m-%d %H:%M') if det.venta.fecha else 'S/F',
                 'referencia': f"TRX-{det.venta.id}",
                 'nombre': nombre_u,
                 'identificacion': id_u,
                 'tipo': tipo_u,
                 'correo': usr.email,
-                'telefono': telefono,
-                'item': prod_map.get(det.producto, f'Prod#{det.producto}'),
+                'telefono': envio_tel,
+                'envio_nombre': det.venta.envio_nombre or nombre_u,
+                'envio_telefono': envio_tel,
+                'envio_direccion': envio_dir,
+                'envio_ciudad': det.venta.envio_ciudad,
+                'item': prod_map.get(det.producto_id, f'Prod#{det.producto_id}'),
                 'cantidad': det.cantidad,
                 'precio_unitario': float(det.precio_unitario or 0),
                 'total': float((det.precio_unitario or 0) * det.cantidad),
                 'estado': det.estado
             })
 
-        filename = f"Reporte_Ventas_Consolidado_{mes}"
-        return self._generar_reporte(report_data, filename, formato, "Consolidado Mensual", mes)
+        filename = f"Reporte_Ventas_Consolidado_{y:04d}-{m:02d}"
+        return self._generar_reporte(report_data, filename, formato, "Consolidado Mensual", f"{y:04d}-{m:02d}")
 
     def _generar_reporte(self, data, filename, formato, service_name, fecha):
         base = ExportarManifiestoBase()
-        if formato == 'CSV': return base._export_csv(data, filename)
-        elif formato == 'XLS': return base._export_xlsx(data, filename, service_name, fecha)
-        elif formato == 'PDF': return base._export_pdf(data, filename, service_name, fecha)
+        if formato == 'CSV': return base._export_csv(data, filename, include_shipping=True)
+        elif formato == 'XLS': return base._export_xlsx(data, filename, service_name, fecha, include_shipping=True)
+        elif formato == 'PDF': return base._export_pdf(data, filename, service_name, fecha, include_shipping=True)
         return HttpResponse(json.dumps({'error': 'Formato no soportado.'}), status=400, content_type='application/json')
 
 class ExportarManifiestoBase:
     """Clase base con utilidades de exportación para no repetir lógica."""
 
-    def _export_csv(self, data, filename):
+    @staticmethod
+    def _safe_filename(filename):
+        return re.sub(r'[^A-Za-z0-9._-]+', '_', str(filename or 'reporte')).strip('._') or 'reporte'
+
+    def _export_csv(self, data, filename, include_shipping=False):
         output = io.StringIO()
         writer = csv.writer(output)
-        writer.writerow(['Fecha', 'Referencia', 'Cliente', 'ID/NIT', 'Tipo', 'Correo', 'Teléfono', 'Item', 'Cant.', 'V. Unitario', 'Total', 'Estado'])
+        headers = ['Fecha', 'Referencia', 'Cliente', 'ID/NIT', 'Tipo', 'Correo', 'Teléfono', 'Item', 'Cant.', 'V. Unitario', 'Total', 'Estado']
+        if include_shipping:
+            headers.extend(['Destinatario', 'Tel. Envío', 'Dirección Envío', 'Ciudad'])
+        writer.writerow(headers)
         for row in data:
-            writer.writerow([
+            fila = [
                 row['fecha'], row['referencia'], row['nombre'], row['identificacion'], 
                 row['tipo'], row['correo'], row['telefono'], row['item'],
                 row['cantidad'], row['precio_unitario'], row['total'], row['estado']
-            ])
+            ]
+            if include_shipping:
+                fila.extend([
+                    row.get('envio_nombre', ''),
+                    row.get('envio_telefono', ''),
+                    row.get('envio_direccion', ''),
+                    row.get('envio_ciudad', ''),
+                ])
+            writer.writerow(fila)
         
+        safe_name = self._safe_filename(filename)
         response = HttpResponse(output.getvalue(), content_type='text/csv; charset=utf-8-sig')
-        response['Content-Disposition'] = f'attachment; filename="{filename}.csv"'
+        response['Content-Disposition'] = f'attachment; filename="{safe_name}.csv"'
         return response
 
-    def _export_xlsx(self, data, filename, tour_name, fecha):
+    def _export_xlsx(self, data, filename, tour_name, fecha, include_shipping=False):
         from openpyxl.drawing.image import Image as XLImage
         import os
         from django.conf import settings
@@ -338,6 +503,8 @@ class ExportarManifiestoBase:
 
         # Encabezados de tabla
         headers = ['Fecha', 'Ref.', 'Cliente', 'ID/NIT', 'Tipo', 'Item', 'Cant.', 'V. Unit', 'Total', 'Estado']
+        if include_shipping:
+            headers.extend(['Destinatario', 'Tel. Envío', 'Dirección Envío', 'Ciudad'])
         ws.append(headers)
         
         # El índice de la fila de encabezados ahora es 7 por las filas previas
@@ -348,11 +515,19 @@ class ExportarManifiestoBase:
 
         # Datos
         for row in data:
-            ws.append([
+            fila = [
                 row['fecha'], row['referencia'], row['nombre'], row['identificacion'], 
                 row['tipo'], row['item'], row['cantidad'], row['precio_unitario'], 
                 row['total'], row['estado']
-            ])
+            ]
+            if include_shipping:
+                fila.extend([
+                    row.get('envio_nombre', ''),
+                    row.get('envio_telefono', ''),
+                    row.get('envio_direccion', ''),
+                    row.get('envio_ciudad', ''),
+                ])
+            ws.append(fila)
 
         # Ajustar anchos
         for col in ws.columns:
@@ -370,11 +545,12 @@ class ExportarManifiestoBase:
         wb.save(output)
         output.seek(0)
 
+        safe_name = self._safe_filename(filename)
         response = HttpResponse(output.read(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-        response['Content-Disposition'] = f'attachment; filename="{filename}.xlsx"'
+        response['Content-Disposition'] = f'attachment; filename="{safe_name}.xlsx"'
         return response
 
-    def _export_pdf(self, data, filename, tour_name, fecha):
+    def _export_pdf(self, data, filename, tour_name, fecha, include_shipping=False):
         from reportlab.lib.pagesizes import landscape
         from reportlab.platypus import Image as PDFImage
         import os
@@ -412,27 +588,52 @@ class ExportarManifiestoBase:
 
         # Título del reporte
         elements.append(Paragraph(f"<b>MANIFIESTO DE OPERACIONES</b>", styles['Title']))
-        elements.append(Paragraph(f"<b>Tour:</b> {tour_name}", styles['Normal']))
-        elements.append(Paragraph(f"<b>Fecha:</b> {fecha}", styles['Normal']))
+        elements.append(Paragraph(f"<b>Tour:</b> {escape(str(tour_name or ''))}", styles['Normal']))
+        elements.append(Paragraph(f"<b>Fecha:</b> {escape(str(fecha or ''))}", styles['Normal']))
         elements.append(Spacer(1, 15))
 
-        # Tabla de datos
-        table_data = [['Fecha', 'Ref.', 'Cliente', 'ID/NIT', 'Tipo', 'Cant.', 'Total', 'Estado']]
-        for row in data:
-            table_data.append([
-                row['fecha'],
-                row['referencia'],
-                Paragraph(row['nombre'], style_cell),
-                row['identificacion'],
-                row['tipo'],
-                row['cantidad'],
-                f"${row['total']:,.2f}",
-                Paragraph(row['estado'], style_cell)
-            ])
+        # Tabla de datos (total colWidths = 730 en landscape(letter))
+        if include_shipping:
+            table_data = [['Fecha', 'Ref.', 'Cliente', 'ID/NIT', 'Tipo', 'Envío', 'Cant.', 'Total', 'Estado']]
+            for row in data:
+                partes_envio = [
+                    p for p in (
+                        row.get('envio_nombre', ''),
+                        row.get('envio_telefono', ''),
+                        row.get('envio_direccion', ''),
+                        row.get('envio_ciudad', ''),
+                    ) if p
+                ]
+                envio_texto = ' · '.join(partes_envio) or 'S/R'
+                table_data.append([
+                    row['fecha'],
+                    row['referencia'],
+                    Paragraph(escape(str(row['nombre'] or '')), style_cell),
+                    row['identificacion'],
+                    row['tipo'],
+                    Paragraph(escape(str(envio_texto)), style_cell),
+                    row['cantidad'],
+                    f"${row['total']:,.2f}",
+                    Paragraph(escape(str(row['estado'] or '')), style_cell)
+                ])
+            col_widths = [70, 50, 115, 65, 50, 185, 35, 75, 85]
+        else:
+            table_data = [['Fecha', 'Ref.', 'Cliente', 'ID/NIT', 'Tipo', 'Cant.', 'Total', 'Estado']]
+            for row in data:
+                table_data.append([
+                    row['fecha'],
+                    row['referencia'],
+                    Paragraph(escape(str(row['nombre'] or '')), style_cell),
+                    row['identificacion'],
+                    row['tipo'],
+                    row['cantidad'],
+                    f"${row['total']:,.2f}",
+                    Paragraph(escape(str(row['estado'] or '')), style_cell)
+                ])
+            # Fecha(90) + Ref(60) + Cliente(180) + ID(80) + Tipo(70) + Cant(40) + Total(90) + Estado(120) = 730
+            col_widths = [90, 60, 180, 80, 70, 40, 90, 120]
 
-        # Anchos en Landscape (Total ~732 de contenido)
-        # Fecha(90) + Ref(60) + Cliente(180) + ID(80) + Tipo(70) + Cant(40) + Total(90) + Estado(120) = 730
-        t = Table(table_data, colWidths=[90, 60, 180, 80, 70, 40, 90, 120], repeatRows=1)
+        t = Table(table_data, colWidths=col_widths, repeatRows=1)
         
         t.setStyle(TableStyle([
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#10B981")),
@@ -454,6 +655,7 @@ class ExportarManifiestoBase:
         doc.build(elements)
         buffer.seek(0)
 
+        safe_name = self._safe_filename(filename)
         response = HttpResponse(buffer.read(), content_type='application/pdf')
-        response['Content-Disposition'] = f'attachment; filename="{filename}.pdf"'
+        response['Content-Disposition'] = f'attachment; filename="{safe_name}.pdf"'
         return response

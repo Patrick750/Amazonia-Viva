@@ -1,4 +1,5 @@
 import axios from '@/api/axios'
+import { hoyEnColombia } from '@/utils/fechaColombia'
 import { guardarMosaicos, mosaicosDeLaZona } from './mosaicos'
 
 // Mapa del recorrido de una reserva guardado en el dispositivo para usarlo sin conexión el día de la experiencia.
@@ -11,7 +12,7 @@ const CLAVE = 'recorridos_offline_v1'
 const MAX_PAQUETES = 10
 
 // El día de la experiencia es un día de Colombia, no el del huso horario del dispositivo.
-export const hoyEnColombia = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' })
+export { hoyEnColombia }
 
 const leer = () => {
     try {

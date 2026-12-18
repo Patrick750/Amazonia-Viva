@@ -2,7 +2,8 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import axios from '@/api/axios';
 import { useInstalarPwa } from '@/composables/useInstalarPwa';
-import { guardadosParaHoy, hoyEnColombia, obtenerGuardado, prepararMapaOffline } from '@/composables/recorridos/almacenOffline';
+import { guardadosParaHoy, obtenerGuardado, prepararMapaOffline } from '@/composables/recorridos/almacenOffline';
+import { diasDesdeHoyColombia, hoyEnColombia } from '@/utils/fechaColombia';
 
 // ── Estado ──────────────────────────────────────────────────────────────────
 const reservas        = ref([]);
@@ -26,8 +27,7 @@ onMounted(() => {
 // El servidor decide qué reservas tienen el mapa habilitado hoy; aquí solo se usa su respuesta.
 const habilitadoHoy = (r) => r.estado === 'Confirmado' && recorridosHoy.value.some(h => h.paquete === r.paquete_id);
 // Aviso informativo para las reservas futuras (la habilitación real la valida el servidor).
-const fechaLocalHoy = () => new Date().toLocaleDateString('en-CA');
-const habilitaDespues = (r) => r.estado === 'Confirmado' && !!r.fecha_actividad && r.fecha_actividad > fechaLocalHoy();
+const habilitaDespues = (r) => r.estado === 'Confirmado' && !!r.fecha_actividad && r.fecha_actividad > hoyEnColombia();
 const { puedeInstalar, instalar } = useInstalarPwa();
 
 // Mapa del recorrido para usar sin conexión. Se guarda ahora, con internet, porque el día de la experiencia
@@ -89,13 +89,7 @@ const formatFecha = (iso) => {
   return `${d} ${meses[parseInt(m)-1]} ${y}`;
 };
 
-const diasHastaActividad = (fechaIso) => {
-  if (!fechaIso) return null;
-  const hoy  = new Date();
-  hoy.setHours(0,0,0,0);
-  const act  = new Date(fechaIso + 'T00:00:00');
-  return Math.round((act - hoy) / 86400000);
-};
+const diasHastaActividad = (fechaIso) => diasDesdeHoyColombia(fechaIso);
 
 // ── Carga de datos ───────────────────────────────────────────────────────────
 async function cargarReservas() {
@@ -167,8 +161,8 @@ const badgeClasses = {
 
 // ── Política de cancelación según días ───────────────────────────────────────
 function politicaCancelacion(dias) {
-  if (dias === null) return { texto: 'Sin fecha conocida', color: 'text-white/40' };
-  if (dias > 30)  return { texto: 'Reembolso del 100%',  color: 'text-emerald-400' };
+  if (dias === null || dias === undefined) return { texto: 'Sin fecha conocida', color: 'text-white/40' };
+  if (dias >= 30) return { texto: 'Reembolso del 100%',  color: 'text-emerald-400' };
   if (dias >= 15) return { texto: 'Reembolso del 80%',   color: 'text-emerald-400' };
   if (dias >= 7)  return { texto: 'Reembolso del 40%',   color: 'text-yellow-400'  };
   if (dias >= 0)  return { texto: 'Sin reembolso',        color: 'text-red-400'     };
@@ -568,14 +562,16 @@ async function submitRating() {
                 <p class="text-[11px] font-bold uppercase tracking-widest text-emerald-400 mb-3">Políticas de cancelación</p>
                 <div class="space-y-2">
                   <div v-for="p in [
-                    { rango: 'Más de 30 días', reembolso: 'Sin penalización (100%)', punto: 'bg-emerald-500' },
-                    { rango: '29 a 15 días',   reembolso: 'Reembolso del 80%',       punto: 'bg-emerald-400' },
-                    { rango: '14 a 7 días',    reembolso: 'Reembolso del 40%',       punto: 'bg-yellow-400'  },
-                    { rango: 'Menos de 3 días',reembolso: 'Sin reembolso',           punto: 'bg-red-500'     },
-                  ]" :key="p.rango" class="flex items-center gap-3 text-sm">
-                    <div :class="['w-1.5 h-1.5 rounded-full flex-shrink-0', p.punto]"></div>
-                    <span class="text-white font-semibold min-w-[130px]">{{ p.rango }}:</span>
-                    <span class="text-white/55">{{ p.reembolso }}</span>
+                    { rango: '30 o más días',                reembolso: 'Reembolso del 100%', punto: 'bg-emerald-500' },
+                    { rango: '15 a 29 días',                 reembolso: 'Reembolso del 80%',  punto: 'bg-emerald-400' },
+                    { rango: '7 a 14 días',                  reembolso: 'Reembolso del 40%',  punto: 'bg-yellow-400'  },
+                    { rango: 'Menos de 7 días (0 a 6 días)', reembolso: 'Sin reembolso',      punto: 'bg-red-500'     },
+                  ]" :key="p.rango" class="flex items-center justify-between gap-3 text-sm">
+                    <div class="flex items-center gap-2.5">
+                      <div :class="['w-1.5 h-1.5 rounded-full flex-shrink-0', p.punto]"></div>
+                      <span class="text-white font-semibold">{{ p.rango }}:</span>
+                    </div>
+                    <span class="text-white/55 text-right">{{ p.reembolso }}</span>
                   </div>
                 </div>
               </div>
@@ -594,15 +590,25 @@ async function submitRating() {
                     </p>
                   </div>
                 </div>
-                <!-- Alerta cupos cuando aplica -->
+                <!-- Alerta cupos cuando aplica (días >= 0) -->
                 <div
-                  v-if="reservaACanc.fecha_actividad && diasHastaActividad(reservaACanc.fecha_actividad) >= 8"
+                  v-if="reservaACanc.fecha_actividad && diasHastaActividad(reservaACanc.fecha_actividad) >= 0"
                   class="mt-3 flex items-start gap-2 text-emerald-300 text-xs bg-emerald-500/8 border border-emerald-500/15 rounded-xl px-3 py-2"
                 >
                   <svg class="w-4 h-4 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
                   </svg>
-                  Los cupos reservados serán liberados y estarán disponibles nuevamente para otros viajeros.
+                  Los cupos reservados serán liberados de inmediato y estarán disponibles nuevamente para otros viajeros.
+                </div>
+                <!-- Nota de conciliación manual cuando aplica reembolso -->
+                <div
+                  v-if="reservaACanc.fecha_actividad && diasHastaActividad(reservaACanc.fecha_actividad) >= 7"
+                  class="mt-2 flex items-start gap-2 text-amber-200/90 text-xs bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2"
+                >
+                  <svg class="w-4 h-4 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                  </svg>
+                  La devolución monetaria no es automática y se tramita mediante conciliación con soporte.
                 </div>
               </div>
 

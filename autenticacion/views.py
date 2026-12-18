@@ -6,31 +6,52 @@ from rest_framework.response import Response
 from rest_framework import status 
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from .permissions import IsAgencia, IsProveedor, IsTurista, IsComprador, IsEmpresa
-from .throttles import CredentialsThrottle
+from .throttles import CredentialsThrottle, AuthEmailThrottle, RegistroThrottle, TokenRefreshThrottle
+from .uploads import (
+    MAX_BULK_COLS,
+    MAX_BULK_FILE_BYTES,
+    MAX_BULK_ROWS,
+    MAX_CELL_CHARS,
+    MAX_IMAGEN_PERFIL_BYTES,
+    validar_archivo_imagen,
+    validar_xlsx_zip_seguro,
+)
 from rest_framework.parsers import MultiPartParser
 from .serializers import *
-from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.token_blacklist.models import OutstandingToken, BlacklistedToken
 from .models import *
-import time
 import json
 import calendar
-import os
 import csv
 import io
+import xml.etree.ElementTree as ET
+import zipfile
 import openpyxl
+from openpyxl.utils.exceptions import InvalidFileException
 from django.http import HttpResponse, Http404
-from rest_framework.exceptions import APIException
+from rest_framework.exceptions import APIException, ValidationError
 from django.conf import settings
 from django.http import JsonResponse
 from django.db.models import Count, Q, Sum, Avg, F
 from django.db.models.functions import TruncDate, TruncMonth
 from django.utils import timezone
-from datetime import date, timedelta
-from decimal import Decimal
-from django.db import transaction, models
-from django.core.mail import send_mail
+from django.utils.encoding import force_str
+from django.utils.http import urlsafe_base64_decode
+from django.contrib.auth.tokens import default_token_generator
+from django.contrib.auth.password_validation import validate_password
+from django.core import signing
+from django.core.exceptions import ValidationError as DjangoValidationError
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from django.db import IntegrityError, transaction, models
 from .serializers import calcular_cupos_disponibles
+from .auth_emails import (
+    enviar_correo_verificacion,
+    enviar_correo_recuperacion,
+    validar_token_verificacion,
+)
 import logging
 import cloudinary.uploader
 from django.utils.decorators import method_decorator
@@ -40,84 +61,309 @@ logger = logging.getLogger('autenticacion')
 
 # Create your views here.
 
+
+def _respuesta_registro(usuario, mensaje_base):
+    if getattr(settings, 'EMAIL_VERIFICATION_REQUIRED', True):
+        enviado = enviar_correo_verificacion(usuario, force=True)
+        return Response(
+            {
+                "mensaje": f"{mensaje_base}. Revisa tu correo electrónico para verificar tu cuenta.",
+                "exito": True,
+                "requiere_verificacion": True,
+                "email_enviado": enviado,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+    usuario.email_verificado = True
+    usuario.email_verificado_en = timezone.now()
+    usuario.save(update_fields=['email_verificado', 'email_verificado_en'])
+    return Response(
+        {
+            "mensaje": mensaje_base,
+            "exito": True,
+            "requiere_verificacion": False,
+            "email_enviado": False,
+        },
+        status=status.HTTP_201_CREATED,
+    )
+
+
 #Registro de nueva agencia
 class RegistroAgencia(APIView):
+    authentication_classes = []
     permission_classes = [AllowAny]
+    throttle_classes = [RegistroThrottle]
+
     def post(self, request):
         serializers = AgenciaSerializer(data=request.data)
         if serializers.is_valid():
-            serializers.save()
-
-            return Response(
-                {"mensaje":"Agencia registrada existosamente","exito":True},
-                status=status.HTTP_201_CREATED
-            )
+            usuario = serializers.save()
+            return _respuesta_registro(usuario, "Agencia registrada exitosamente")
         return Response(serializers.errors, status=status.HTTP_400_BAD_REQUEST)
 
 #registro de nuevo proveedor
 class RegistroProveedor(APIView):
+    authentication_classes = []
     permission_classes = [AllowAny]
+    throttle_classes = [RegistroThrottle]
+
     def post(self, request):
         selrializers = ProveedorSerializers(data=request.data)
         if selrializers.is_valid():
-            selrializers.save()  
-        
-            return Response(
-                {"mensaje":"Proveedor registrado existosamente","exito":True},
-                status=status.HTTP_201_CREATED
-            )
+            usuario = selrializers.save()
+            return _respuesta_registro(usuario, "Proveedor registrado exitosamente")
         return Response(selrializers.errors, status=status.HTTP_400_BAD_REQUEST)
 
 #registro de nuevo turista
 class RegistroTurista(APIView):
+    authentication_classes = []
     permission_classes = [AllowAny]
+    throttle_classes = [RegistroThrottle]
+
     def post(self, request):
         serializers = TuristaSerializers(data=request.data)
         if serializers.is_valid():
-            serializers.save()
-        
-            return Response(
-                {"mensaje":"Turista registrada existosamente","exito":True},
-                status=status.HTTP_201_CREATED
-            )
+            usuario = serializers.save()
+            return _respuesta_registro(usuario, "Turista registrado exitosamente")
         return Response(serializers.errors, status=status.HTTP_400_BAD_REQUEST)
 
 #verificacion de correo existente
 class VerificarEmail(APIView):
+    authentication_classes = []
     permission_classes = [AllowAny]
     throttle_classes = [CredentialsThrottle]
 
     def post(self, request):
+        if not isinstance(request.data, dict):
+            return Response({'error': 'Formato de solicitud inválido.'}, status=status.HTTP_400_BAD_REQUEST)
+
         formEmail = request.data.get('email')
         formUsername = request.data.get('username')
         formIdentidad = request.data.get('identidad')
-        
+
         if formEmail:
-            emailExiste = Usuario.objects.filter(email=formEmail).exists()
+            if not isinstance(formEmail, str):
+                return Response({'error': 'Correo electrónico inválido.'}, status=status.HTTP_400_BAD_REQUEST)
+            emailExiste = Usuario.objects.filter(email__iexact=formEmail.strip()).exists()
             return Response({
                 'email': emailExiste
             })
         elif formUsername:
-            usernameExiste = Usuario.objects.filter(username=formUsername).exists()
+            if not isinstance(formUsername, str):
+                return Response({'error': 'Nombre de usuario inválido.'}, status=status.HTTP_400_BAD_REQUEST)
+            usernameExiste = Usuario.objects.filter(username=formUsername.strip()).exists()
             return Response({
                 'username': usernameExiste
             })
         elif formIdentidad:
-            identidadExiste = Turista.objects.filter(numero_identidad=formIdentidad).exists()
+            if not isinstance(formIdentidad, str):
+                return Response({'error': 'Número de identidad inválido.'}, status=status.HTTP_400_BAD_REQUEST)
+            identidadExiste = Turista.objects.filter(numero_identidad=formIdentidad.strip()).exists()
             return Response({
                 'identidad': identidadExiste
             })
-   
+
         return Response(
-            {'error':'No se validaron los datos'},status=status.HTTP_400_BAD_REQUEST
+            {'error': 'No se validaron los datos'}, status=status.HTTP_400_BAD_REQUEST
+        )
+
+
+class ConfirmarVerificacionEmailView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [AuthEmailThrottle]
+
+    def post(self, request):
+        serializer = VerificarEmailTokenSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        token = serializer.validated_data['token']
+        try:
+            payload = validar_token_verificacion(token)
+        except signing.SignatureExpired:
+            return Response(
+                {
+                    'error': 'El enlace de verificación ha expirado. Solicita uno nuevo.',
+                    'code': 'token_expired',
+                },
+                status=status.HTTP_400_BAD_REQUEST,
             )
+        except signing.BadSignature:
+            return Response(
+                {
+                    'error': 'El enlace de verificación es inválido.',
+                    'code': 'token_invalid',
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not isinstance(payload, dict) or 'uid' not in payload or 'email' not in payload:
+            return Response(
+                {'error': 'El enlace de verificación es inválido.', 'code': 'token_invalid'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            user = Usuario.objects.select_for_update().filter(
+                pk=payload['uid'],
+                is_active=True,
+            ).first()
+            if user is None or user.email.strip().lower() != str(payload['email']).strip().lower():
+                return Response(
+                    {'error': 'El enlace de verificación es inválido.', 'code': 'token_invalid'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if user.email_verificado:
+                return Response(
+                    {
+                        'error': 'Este correo electrónico ya fue verificado previamente.',
+                        'code': 'already_verified',
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            user.email_verificado = True
+            user.email_verificado_en = timezone.now()
+            user.save(update_fields=['email_verificado', 'email_verificado_en'])
+
+        return Response(
+            {
+                'exito': True,
+                'mensaje': 'Correo electrónico verificado exitosamente. Ya puedes iniciar sesión.',
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class ReenviarVerificacionEmailView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [AuthEmailThrottle]
+
+    def post(self, request):
+        serializer = EmailSolicitudSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        email = serializer.validated_data['email']
+        user = Usuario.objects.filter(email__iexact=email, is_active=True).first()
+        if user and not user.email_verificado:
+            enviar_correo_verificacion(user, force=False)
+
+        return Response(
+            {
+                'exito': True,
+                'mensaje': 'Si el correo existe y está pendiente de verificación, recibirás un nuevo enlace.',
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class SolicitarRecuperacionPasswordView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [AuthEmailThrottle]
+
+    def post(self, request):
+        serializer = EmailSolicitudSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        email = serializer.validated_data['email']
+        user = Usuario.objects.filter(email__iexact=email, is_active=True).first()
+        if user:
+            enviar_correo_recuperacion(user)
+
+        return Response(
+            {
+                'exito': True,
+                'mensaje': 'Si existe una cuenta asociada a ese correo, recibirás las instrucciones para restablecer tu contraseña.',
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class ConfirmarRecuperacionPasswordView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [AuthEmailThrottle]
+
+    def post(self, request):
+        serializer = ConfirmarResetPasswordSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        uid = serializer.validated_data['uid']
+        token = serializer.validated_data['token']
+        new_password = serializer.validated_data['new_password']
+
+        try:
+            user_id = force_str(urlsafe_base64_decode(uid))
+            user = Usuario.objects.filter(pk=user_id, is_active=True).first()
+        except (TypeError, ValueError, OverflowError):
+            user = None
+
+        if user is None or not default_token_generator.check_token(user, token):
+            return Response(
+                {
+                    'error': 'El enlace de recuperación es inválido o ha expirado.',
+                    'code': 'token_invalid',
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            validate_password(new_password, user)
+        except DjangoValidationError as exc:
+            return Response(
+                {'new_password': list(exc.messages), 'error': ' '.join(exc.messages)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            user = Usuario.objects.select_for_update().get(pk=user.pk)
+            if not default_token_generator.check_token(user, token):
+                return Response(
+                    {
+                        'error': 'El enlace de recuperación es inválido o ha expirado.',
+                        'code': 'token_invalid',
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            user.set_password(new_password)
+            update_fields = ['password']
+            if not user.email_verificado:
+                user.email_verificado = True
+                user.email_verificado_en = timezone.now()
+                update_fields.extend(['email_verificado', 'email_verificado_en'])
+            user.save(update_fields=update_fields)
+
+            for ot in OutstandingToken.objects.filter(user=user):
+                BlacklistedToken.objects.get_or_create(token=ot)
+
+        return Response(
+            {
+                'exito': True,
+                'mensaje': 'Contraseña restablecida exitosamente.',
+            },
+            status=status.HTTP_200_OK,
+        )
+
 
 class Login(TokenObtainPairView):
     throttle_classes = [CredentialsThrottle]
     serializer_class = SerializersLogin
 
+
+class RefreshTokenView(TokenRefreshView):
+    throttle_classes = [TokenRefreshThrottle]
+
+
 class Logout(APIView):
     def post(self, request):
+        if not isinstance(request.data, dict):
+            return Response({'error': 'Formato de solicitud inválido.'}, status=status.HTTP_400_BAD_REQUEST)
         try:
             refresh_token = request.data.get('refresh_token')
             token = RefreshToken(refresh_token)
@@ -125,11 +371,11 @@ class Logout(APIView):
                 return Response({'error': 'Token ajeno.'}, status=403)
             token.blacklist()
             logger.info('Logout exitoso')
-            return Response ({'mensaje': 'Sesion cerrada exitosamente'}, status=status.HTTP_205_RESET_CONTENT)
+            return Response({'mensaje': 'Sesion cerrada exitosamente'}, status=status.HTTP_205_RESET_CONTENT)
         except (Http404, APIException):
             raise
-        except Exception as e:
-            return Response({'mensaje': 'Token de renovación inválido.'},status=status.HTTP_400_BAD_REQUEST)
+        except Exception:
+            return Response({'mensaje': 'Token de renovación inválido.'}, status=status.HTTP_400_BAD_REQUEST)
 
 class Actividades(APIView):
     permission_classes = [AllowAny]
@@ -166,8 +412,11 @@ class EstandarPaquetesView(APIView):
 class NewPack(APIView):
     permission_classes = [IsAgencia]
     def post(self, request):
+        if not isinstance(request.data, dict):
+            return Response({'error': 'Formato de solicitud inválido.'}, status=status.HTTP_400_BAD_REQUEST)
         nombre = request.data.get('nombre')
-        if nombre and PaqueteTuristico.objects.filter(agencia_id=request.user.pk, nombre__iexact=nombre).exists():
+        nombre_val = nombre if isinstance(nombre, str) else (str(nombre) if isinstance(nombre, (int, float)) and not isinstance(nombre, bool) else None)
+        if nombre_val and PaqueteTuristico.objects.filter(agencia_id=request.user.pk, nombre__iexact=nombre_val).exists():
             return Response({"nombre": ["Ya tienes un paquete con este nombre."]}, status=status.HTTP_400_BAD_REQUEST)
             
         serializer = SerializersCreateNewPack(data=request.data)
@@ -193,16 +442,19 @@ class NewPack(APIView):
 class UpdatePack(APIView):
     permission_classes = [IsAgencia]
     def put(self, request, pk):
+        if not isinstance(request.data, dict):
+            return Response({'error': 'Formato de solicitud inválido.'}, status=status.HTTP_400_BAD_REQUEST)
         try:
             paquete = PaqueteTuristico.objects.get(pk=pk, agencia_id=request.user.pk)
         except PaqueteTuristico.DoesNotExist:
             return Response({"error": "Paquete no encontrado"}, status=status.HTTP_404_NOT_FOUND)
 
         nombre = request.data.get('nombre')
+        nombre_val = nombre if isinstance(nombre, str) else (str(nombre) if isinstance(nombre, (int, float)) and not isinstance(nombre, bool) else None)
         # Solo se exige un nombre único cuando se cambia: hay paquetes anteriores con nombres repetidos
         # y no deben quedar imposibles de editar por ello.
-        cambia_nombre = bool(nombre) and str(nombre).strip().lower() != paquete.nombre.strip().lower()
-        if cambia_nombre and PaqueteTuristico.objects.filter(agencia_id=request.user.pk, nombre__iexact=nombre).exclude(pk=pk).exists():
+        cambia_nombre = bool(nombre_val) and nombre_val.strip().lower() != paquete.nombre.strip().lower()
+        if cambia_nombre and PaqueteTuristico.objects.filter(agencia_id=request.user.pk, nombre__iexact=nombre_val).exclude(pk=pk).exists():
             return Response({"nombre": ["Ya tienes un paquete con este nombre."]}, status=status.HTTP_400_BAD_REQUEST)
 
         serializer = SerializersCreateNewPack(paquete, data=request.data, partial=True)
@@ -264,7 +516,9 @@ class PaquetesTuristicos(APIView):
                         c.nombre AS categoria_nombre,
                         (SELECT COALESCE(SUM(dv.cantidad), 0) 
                          FROM autenticacion_detalles_venta dv 
-                         WHERE dv.paquete = p.id) AS reservas_totales,
+                         JOIN autenticacion_venta v ON v.id = dv.venta_id
+                         WHERE dv.paquete = p.id AND v.estado_pago = 'Pagado'
+                           AND dv.estado NOT IN ('Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado')) AS reservas_totales,
                         (SELECT COALESCE(SUM(rf.cantidad), 0) 
                          FROM autenticacion_reservafecha rf 
                          JOIN autenticacion_venta v ON v.id = rf.venta_id 
@@ -272,7 +526,7 @@ class PaquetesTuristicos(APIView):
                            AND v.id NOT IN (
                                SELECT dv2.venta_id 
                                FROM autenticacion_detalles_venta dv2 
-                               WHERE dv2.paquete = p.id AND dv2.estado IN ('Cancelado', 'Rechazado')
+                               WHERE dv2.paquete = p.id AND dv2.estado IN ('Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado')
                            )
                         ) AS reservas_completadas
                     FROM autenticacion_paqueteturistico p
@@ -350,169 +604,294 @@ class CargaMasivaPaquetesAPIView(APIView):
     permission_classes = [IsAgencia]
 
     def get(self, request):
-        # Generar plantilla Excel
         wb = openpyxl.Workbook()
-        ws = wb.active
-        ws.title = "Plantilla Tours"
-        
-        # Cabeceras
-        headers = [
-            "nombre", "descripcion", "precio", "duracion", "capacidad", 
-            "tipo_paquete", "ubicacion", "categoria_id"
-        ]
-        ws.append(headers)
-        
-        # Fila de ejemplo
-        ejemplo = [
-            "Expedición Selva", "Un viaje increíble por el Amazonas", 150000, "3 días", 10, 
-            "flexible", "Leticia", 1
-        ]
-        ws.append(ejemplo)
-        
-        # Ajustar ancho de columnas
-        for col in ws.columns:
-            max_length = 0
-            column = col[0].column_letter
-            for cell in col:
-                try:
-                    if len(str(cell.value)) > max_length:
-                        max_length = len(str(cell.value))
-                except:
-                    pass
-            adjusted_width = (max_length + 2)
-            ws.column_dimensions[column].width = adjusted_width
+        try:
+            ws = wb.active
+            ws.title = "Plantilla Tours"
 
-        response = HttpResponse(content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-        response['Content-Disposition'] = 'attachment; filename="plantilla_tours.xlsx"'
-        wb.save(response)
-        return response
+            headers = [
+                "nombre", "descripcion", "precio", "duracion", "capacidad",
+                "tipo_paquete", "ubicacion", "categoria_id",
+                "modalidades_turismo", "fecha_realizacion",
+                "requisitos_participantes", "condiciones_operacion",
+                "medidas_seguridad", "informacion_sostenibilidad",
+            ]
+            ws.append(headers)
+
+            ejemplo = [
+                "Expedición Selva", "Un viaje increíble por el Amazonas", 150000, "3 días", 10,
+                "flexible", "Leticia", 1,
+                "naturaleza", "",
+                "Ropa cómoda y repelente", "Operación sujeta a clima fluvial",
+                "Chaleco salvavidas y botiquín", "Respeto por comunidades locales",
+            ]
+            ws.append(ejemplo)
+
+            for col in ws.columns:
+                max_length = 0
+                column = col[0].column_letter
+                for cell in col:
+                    try:
+                        if len(str(cell.value)) > max_length:
+                            max_length = len(str(cell.value))
+                    except Exception:
+                        pass
+                ws.column_dimensions[column].width = max_length + 2
+
+            response = HttpResponse(content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+            response['Content-Disposition'] = 'attachment; filename="plantilla_tours.xlsx"'
+            wb.save(response)
+            return response
+        finally:
+            wb.close()
 
     def post(self, request):
         try:
             if not hasattr(request.user, 'agencia'):
                 return Response({"error": "No tienes una cuenta de agencia activa."}, status=status.HTTP_403_FORBIDDEN)
-            
+
             agencia = request.user.agencia
             archivo = request.FILES.get('archivo')
-            
             if not archivo:
                 return Response({"error": "No se ha proporcionado ningún archivo."}, status=status.HTTP_400_BAD_REQUEST)
+            if not getattr(archivo, 'size', 0) or archivo.size <= 0:
+                return Response({"error": "El archivo está vacío."}, status=status.HTTP_400_BAD_REQUEST)
+            if archivo.size > MAX_BULK_FILE_BYTES:
+                return Response(
+                    {"error": f"El archivo no puede superar los {MAX_BULK_FILE_BYTES // (1024 * 1024)} MB."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
-            nombre_archivo = archivo.name.lower()
+            nombre_archivo = (archivo.name or '').lower()
             paquetes_a_crear = []
             paquetes_a_actualizar = []
             errores = []
             nombres_en_lote = set()
+            modalidades_permitidas = set(
+                ModalidadTurismo.objects.filter(
+                    activa=True,
+                    estandar__activo=True,
+                ).values_list('codigo', flat=True)
+            )
+            campos_base = {
+                'nombre', 'descripcion', 'precio', 'duracion', 'capacidad',
+                'tipo_paquete', 'ubicacion', 'categoria_id',
+                'modalidades_turismo', 'fecha_realizacion',
+                'requisitos_participantes', 'condiciones_operacion',
+                'medidas_seguridad', 'informacion_sostenibilidad',
+                'cert_organismo', 'cert_codigo', 'cert_vigente_hasta',
+            }
+
+            def _parse_fecha_celda(raw_val):
+                if isinstance(raw_val, datetime):
+                    return raw_val.date()
+                if isinstance(raw_val, date):
+                    return raw_val
+                if raw_val is None:
+                    return None
+                cleaned = str(raw_val).strip()
+                if not cleaned:
+                    return None
+                return date.fromisoformat(cleaned)
 
             def procesar_fila(fila, numero_fila):
                 try:
-                    # Limpiar las llaves y los valores de la fila
                     cleaned_fila = {}
+                    raw_fecha_val = None
+                    raw_cert_vig_val = None
                     for k, v in fila.items():
                         if k:
                             key_clean = str(k).strip().lower()
+                            if key_clean == 'fecha_realizacion':
+                                raw_fecha_val = v
+                            elif key_clean == 'cert_vigente_hasta':
+                                raw_cert_vig_val = v
                             val_clean = str(v).strip() if v is not None else ""
                             if val_clean.lower() == 'none':
                                 val_clean = ""
+                            if len(val_clean) > MAX_CELL_CHARS:
+                                errores.append(f"Fila {numero_fila}: La columna '{key_clean}' supera {MAX_CELL_CHARS} caracteres.")
+                                return
                             cleaned_fila[key_clean] = val_clean
 
                     nombre = cleaned_fila.get('nombre', '')
                     descripcion = cleaned_fila.get('descripcion', '')
-                    precio_str = cleaned_fila.get('precio', '0')
+                    precio_str = cleaned_fila.get('precio', '')
                     duracion = cleaned_fila.get('duracion', '')
                     capacidad_str = cleaned_fila.get('capacidad', '1')
-                    tipo_paquete = cleaned_fila.get('tipo_paquete', 'flexible').lower()
+                    tipo_paquete = cleaned_fila.get('tipo_paquete', 'flexible').lower() or 'flexible'
                     ubicacion = cleaned_fila.get('ubicacion', '')
                     categoria_id_str = cleaned_fila.get('categoria_id', '')
+                    modalidades_raw = cleaned_fila.get('modalidades_turismo', '')
+                    requisitos = cleaned_fila.get('requisitos_participantes', '')
+                    condiciones = cleaned_fila.get('condiciones_operacion', '')
+                    seguridad = cleaned_fila.get('medidas_seguridad', '')
+                    sostenibilidad = cleaned_fila.get('informacion_sostenibilidad', '')
+                    cert_org = cleaned_fila.get('cert_organismo', '')
+                    cert_cod = cleaned_fila.get('cert_codigo', '')
 
-                    # Procesar atributos dinámicos (columnas extra no contempladas en base)
-                    campos_base = ['nombre', 'descripcion', 'precio', 'duracion', 'capacidad', 'tipo_paquete', 'ubicacion', 'categoria_id']
-                    incluido = []
-                    for key, value in cleaned_fila.items():
-                        if key not in campos_base and value:
-                            # Añadir a la lista de "incluido"
-                            incluido.append({"item": f"{key.capitalize()}: {value}"})
-
-                    # Limpieza de datos y manejo de vacíos sin arrojar error
-                    if not nombre:
-                        nombre = f"Tour importado {numero_fila}"
+                    if not nombre or len(nombre) > 200:
+                        errores.append(f"Fila {numero_fila}: El nombre es obligatorio y debe tener máximo 200 caracteres.")
+                        return
                     if not descripcion:
-                        descripcion = "Sin descripción"
-                    if not duracion:
-                        duracion = "No especificada"
-                    if not ubicacion:
-                        ubicacion = "No especificada"
+                        errores.append(f"Fila {numero_fila}: La descripción es obligatoria.")
+                        return
+                    if not duracion or len(duracion) > 100:
+                        errores.append(f"Fila {numero_fila}: La duración es obligatoria y debe tener máximo 100 caracteres.")
+                        return
+                    if not ubicacion or len(ubicacion) > 255:
+                        errores.append(f"Fila {numero_fila}: La ubicación es obligatoria y debe tener máximo 255 caracteres.")
+                        return
 
                     if nombre.lower() in nombres_en_lote:
                         errores.append(f"Fila {numero_fila}: El paquete '{nombre}' está repetido en el archivo. Se ignoró.")
                         return
-                    
                     nombres_en_lote.add(nombre.lower())
 
                     try:
-                        precio = float(precio_str) if precio_str else 0.0
-                        if precio < 0:
-                            errores.append(f"Fila {numero_fila}: El precio no puede ser negativo.")
-                            return
-                    except ValueError:
-                        errores.append(f"Fila {numero_fila}: El precio debe ser un número.")
+                        if not precio_str:
+                            raise ValueError
+                        precio = Decimal(precio_str)
+                        if not precio.is_finite() or precio < Decimal('0.01') or precio > Decimal('99999999.99'):
+                            raise ValueError
+                        precio = precio.quantize(Decimal('0.01'))
+                    except (InvalidOperation, ValueError):
+                        errores.append(f"Fila {numero_fila}: El precio debe ser un número válido mayor a 0.")
                         return
 
                     try:
-                        capacidad = int(float(capacidad_str)) if capacidad_str else 1
-                        if capacidad < 1:
-                            errores.append(f"Fila {numero_fila}: Los cupos deben ser al menos 1.")
-                            return
-                    except ValueError:
-                        errores.append(f"Fila {numero_fila}: Los cupos deben ser un entero.")
+                        cap_dec = Decimal(capacidad_str) if capacidad_str else Decimal('1')
+                        if (
+                            not cap_dec.is_finite()
+                            or cap_dec != cap_dec.to_integral_value()
+                            or cap_dec < 1
+                            or cap_dec > 2147483647
+                        ):
+                            raise ValueError
+                        capacidad = int(cap_dec)
+                    except (InvalidOperation, ValueError):
+                        errores.append(f"Fila {numero_fila}: Los cupos deben ser un entero mayor o igual a 1.")
                         return
 
                     if tipo_paquete not in ['fijo', 'flexible']:
-                        tipo_paquete = 'flexible'
+                        errores.append(f"Fila {numero_fila}: tipo_paquete debe ser 'fijo' o 'flexible'.")
+                        return
 
-                    # Manejar categoría de forma segura
+                    fecha_realizacion = None
+                    if tipo_paquete == 'fijo':
+                        try:
+                            fecha_realizacion = _parse_fecha_celda(raw_fecha_val)
+                        except (ValueError, TypeError):
+                            fecha_realizacion = None
+                        if fecha_realizacion is None:
+                            errores.append(f"Fila {numero_fila}: Un paquete 'fijo' requiere fecha_realizacion válida (YYYY-MM-DD).")
+                            return
+                        activo_val = fecha_realizacion >= timezone.localdate()
+                    else:
+                        activo_val = True
+
+                    modalidades = []
+                    if modalidades_raw:
+                        partes = [p.strip().lower() for p in modalidades_raw.replace(';', ',').split(',') if p.strip()]
+                        modalidades = list(dict.fromkeys(partes))
+                        invalidas = [m for m in modalidades if m not in modalidades_permitidas]
+                        if invalidas:
+                            errores.append(f"Fila {numero_fila}: Modalidades no reconocidas: {', '.join(invalidas)}.")
+                            return
+
+                    incluido = []
+                    for key, value in cleaned_fila.items():
+                        if key not in campos_base and value:
+                            incluido.append({"item": f"{key.capitalize()}: {value}"})
+
                     categoria = None
                     if categoria_id_str:
                         try:
-                            cat_id = int(float(categoria_id_str))
+                            cat_dec = Decimal(categoria_id_str)
+                            if not cat_dec.is_finite() or cat_dec != cat_dec.to_integral_value() or cat_dec <= 0:
+                                raise ValueError
+                            cat_id = int(cat_dec)
+                            if cat_id > 2147483647:
+                                raise ValueError
                             categoria = CategoriaPaquete.objects.filter(id=cat_id).first()
-                        except ValueError:
-                            pass
-                    
-                    if not categoria:
-                        categoria = CategoriaPaquete.objects.first()
+                        except (InvalidOperation, ValueError):
+                            categoria = None
                         if not categoria:
-                            categoria = CategoriaPaquete.objects.create(grupo="General", nombre="General")
+                            errores.append(f"Fila {numero_fila}: Categoría '{categoria_id_str}' no encontrada o inválida.")
+                            return
+                    else:
+                        categoria = CategoriaPaquete.objects.order_by('id').first()
 
                     paquete_existente = PaqueteTuristico.objects.filter(agencia=agencia, nombre__iexact=nombre).first()
 
+                    if not paquete_existente and not modalidades:
+                        errores.append(f"Fila {numero_fila}: Debe especificar al menos una modalidad válida en modalidades_turismo.")
+                        return
+
+                    modalidades_efectivas = modalidades if modalidades else (paquete_existente.modalidades_turismo if paquete_existente else [])
+                    certificacion_aventura = paquete_existente.certificacion_aventura if paquete_existente else {}
+                    if 'aventura' in modalidades_efectivas:
+                        req_ef = requisitos or (paquete_existente.requisitos_participantes if paquete_existente else '')
+                        cond_ef = condiciones or (paquete_existente.condiciones_operacion if paquete_existente else '')
+                        seg_ef = seguridad or (paquete_existente.medidas_seguridad if paquete_existente else '')
+                        if not (str(req_ef).strip() and str(cond_ef).strip() and str(seg_ef).strip()):
+                            errores.append(f"Fila {numero_fila}: Un paquete de aventura requiere requisitos_participantes, condiciones_operacion y medidas_seguridad.")
+                            return
+                        try:
+                            vigencia_cert = _parse_fecha_celda(raw_cert_vig_val)
+                        except (ValueError, TypeError):
+                            vigencia_cert = None
+                        if cert_org and cert_cod and vigencia_cert and vigencia_cert >= timezone.localdate():
+                            certificacion_aventura = {
+                                'estado': 'vigente',
+                                'organismo': cert_org,
+                                'codigo': cert_cod,
+                                'vigente_hasta': vigencia_cert.isoformat(),
+                            }
+                        else:
+                            errores.append(f"Fila {numero_fila}: Un paquete de aventura requiere cert_organismo, cert_codigo y cert_vigente_hasta vigente.")
+                            return
+
                     if paquete_existente:
-                        # Comparar valores
+                        nuevas_modalidades = modalidades if modalidades else paquete_existente.modalidades_turismo
                         son_iguales = (
-                            paquete_existente.descripcion == descripcion and
-                            float(paquete_existente.precio) == float(precio) and
-                            paquete_existente.duracion == duracion and
-                            paquete_existente.capacidad == capacidad and
-                            paquete_existente.tipo_paquete == tipo_paquete and
-                            paquete_existente.ubicacion == ubicacion and
-                            paquete_existente.categoria_paquete_id == (categoria.id if categoria else None) and
-                            paquete_existente.incluido == incluido
+                            paquete_existente.descripcion == descripcion
+                            and Decimal(str(paquete_existente.precio)) == precio
+                            and paquete_existente.duracion == duracion
+                            and paquete_existente.capacidad == capacidad
+                            and paquete_existente.tipo_paquete == tipo_paquete
+                            and paquete_existente.fecha_realizacion == fecha_realizacion
+                            and paquete_existente.ubicacion == ubicacion
+                            and paquete_existente.categoria_paquete_id == (categoria.id if categoria else None)
+                            and paquete_existente.incluido == incluido
+                            and paquete_existente.modalidades_turismo == nuevas_modalidades
+                            and paquete_existente.requisitos_participantes == requisitos
+                            and paquete_existente.condiciones_operacion == condiciones
+                            and paquete_existente.medidas_seguridad == seguridad
+                            and paquete_existente.informacion_sostenibilidad == sostenibilidad
+                            and paquete_existente.certificacion_aventura == certificacion_aventura
+                            and paquete_existente.activo == activo_val
                         )
-                        
                         if son_iguales:
                             errores.append(f"Fila {numero_fila}: El paquete '{nombre}' no tiene cambios. Se omitió.")
                             return
-                        else:
-                            # Actualizar
-                            paquete_existente.descripcion = descripcion
-                            paquete_existente.precio = precio
-                            paquete_existente.duracion = duracion
-                            paquete_existente.capacidad = capacidad
-                            paquete_existente.tipo_paquete = tipo_paquete
-                            paquete_existente.ubicacion = ubicacion
-                            paquete_existente.categoria_paquete = categoria
-                            paquete_existente.incluido = incluido
-                            paquetes_a_actualizar.append(paquete_existente)
+                        paquete_existente.descripcion = descripcion
+                        paquete_existente.precio = precio
+                        paquete_existente.duracion = duracion
+                        paquete_existente.capacidad = capacidad
+                        paquete_existente.tipo_paquete = tipo_paquete
+                        paquete_existente.fecha_realizacion = fecha_realizacion
+                        paquete_existente.ubicacion = ubicacion
+                        paquete_existente.categoria_paquete = categoria
+                        paquete_existente.incluido = incluido
+                        paquete_existente.modalidades_turismo = nuevas_modalidades
+                        paquete_existente.requisitos_participantes = requisitos
+                        paquete_existente.condiciones_operacion = condiciones
+                        paquete_existente.medidas_seguridad = seguridad
+                        paquete_existente.informacion_sostenibilidad = sostenibilidad
+                        paquete_existente.certificacion_aventura = certificacion_aventura
+                        paquete_existente.activo = activo_val
+                        paquetes_a_actualizar.append(paquete_existente)
                     else:
                         paquetes_a_crear.append(PaqueteTuristico(
                             nombre=nombre,
@@ -521,54 +900,116 @@ class CargaMasivaPaquetesAPIView(APIView):
                             duracion=duracion,
                             capacidad=capacidad,
                             tipo_paquete=tipo_paquete,
+                            fecha_realizacion=fecha_realizacion,
                             ubicacion=ubicacion,
                             agencia=agencia,
                             categoria_paquete=categoria,
                             incluido=incluido,
                             itinerario=[],
-                            activo=True
+                            modalidades_turismo=modalidades,
+                            requisitos_participantes=requisitos,
+                            condiciones_operacion=condiciones,
+                            medidas_seguridad=seguridad,
+                            informacion_sostenibilidad=sostenibilidad,
+                            certificacion_aventura=certificacion_aventura,
+                            activo=activo_val,
                         ))
                 except (Http404, APIException):
                     raise
-                except Exception as e:
-                    errores.append(f"Fila {numero_fila}: Error inesperado - {'Error interno; contacte al soporte.'}")
+                except Exception:
+                    errores.append(f"Fila {numero_fila}: Error inesperado al validar la fila.")
 
             if nombre_archivo.endswith('.csv'):
-                decoded_file = archivo.read().decode('utf-8-sig')
-                io_string = io.StringIO(decoded_file)
-                reader = csv.DictReader(io_string, delimiter=',')
-                
+                archivo.seek(0)
+                raw = archivo.read(MAX_BULK_FILE_BYTES + 1)
+                if len(raw) > MAX_BULK_FILE_BYTES:
+                    return Response(
+                        {"error": f"El archivo no puede superar los {MAX_BULK_FILE_BYTES // (1024 * 1024)} MB."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if b'\x00' in raw:
+                    return Response({"error": "El archivo CSV contiene bytes inválidos."}, status=status.HTTP_400_BAD_REQUEST)
+                try:
+                    decoded_file = raw.decode('utf-8-sig')
+                except UnicodeDecodeError:
+                    return Response({"error": "El archivo CSV debe estar codificado en UTF-8."}, status=status.HTTP_400_BAD_REQUEST)
+
+                reader = csv.DictReader(io.StringIO(decoded_file), delimiter=',')
+                if not reader.fieldnames:
+                    return Response({"error": "El archivo CSV está vacío."}, status=status.HTTP_400_BAD_REQUEST)
+                if len(reader.fieldnames) > MAX_BULK_COLS:
+                    return Response(
+                        {"error": f"El archivo supera el máximo de {MAX_BULK_COLS} columnas permitidas."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                filas_procesadas = 0
                 for i, row in enumerate(reader, start=2):
                     if not any(str(v).strip() for v in row.values() if v is not None):
                         continue
+                    filas_procesadas += 1
+                    if filas_procesadas > MAX_BULK_ROWS:
+                        return Response(
+                            {"error": f"El archivo supera el máximo de {MAX_BULK_ROWS} filas por carga."},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
                     procesar_fila(row, i)
-                    
-            elif nombre_archivo.endswith('.xlsx') or nombre_archivo.endswith('.xls'):
-                wb = openpyxl.load_workbook(archivo, data_only=True)
-                ws = wb.active
-                rows = list(ws.iter_rows(values_only=True))
-                
-                if not rows:
-                    return Response({"error": "El archivo Excel está vacío."}, status=status.HTTP_400_BAD_REQUEST)
-                    
-                headers = [str(h).strip() if h else f"col_{idx}" for idx, h in enumerate(rows[0])]
-                
-                for i, row in enumerate(rows[1:], start=2):
-                    if not any(str(v).strip() for v in row if v is not None):
-                        continue
-                    row_dict = dict(zip(headers, row))
-                    procesar_fila(row_dict, i)
+
+            elif nombre_archivo.endswith('.xlsx'):
+                validar_xlsx_zip_seguro(archivo)
+                try:
+                    wb = openpyxl.load_workbook(archivo, read_only=True, data_only=True)
+                    try:
+                        ws = wb.active
+                        if ws is None:
+                            return Response({"error": "El archivo Excel no contiene hojas válidas."}, status=status.HTTP_400_BAD_REQUEST)
+                        rows_iter = ws.iter_rows(values_only=True)
+                        header_row = next(rows_iter, None)
+                        if not header_row or not any(h is not None and str(h).strip() for h in header_row):
+                            return Response({"error": "El archivo Excel está vacío."}, status=status.HTTP_400_BAD_REQUEST)
+                        if len(header_row) > MAX_BULK_COLS:
+                            return Response(
+                                {"error": f"El archivo supera el máximo de {MAX_BULK_COLS} columnas permitidas."},
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+
+                        headers = [str(h).strip() if h is not None and str(h).strip() else f"col_{idx}" for idx, h in enumerate(header_row)]
+                        filas_procesadas = 0
+                        for i, row in enumerate(rows_iter, start=2):
+                            if not any(str(v).strip() for v in row if v is not None):
+                                continue
+                            filas_procesadas += 1
+                            if filas_procesadas > MAX_BULK_ROWS:
+                                return Response(
+                                    {"error": f"El archivo supera el máximo de {MAX_BULK_ROWS} filas por carga."},
+                                    status=status.HTTP_400_BAD_REQUEST,
+                                )
+                            row_dict = dict(zip(headers, row))
+                            procesar_fila(row_dict, i)
+                    finally:
+                        wb.close()
+                except (Http404, APIException):
+                    raise
+                except (InvalidFileException, zipfile.BadZipFile, ET.ParseError, KeyError, ValueError, TypeError, EOFError, OSError):
+                    return Response(
+                        {"error": "El archivo Excel está corrupto o no tiene un formato válido."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
             else:
                 return Response({"error": "Formato de archivo no soportado. Use .csv o .xlsx"}, status=status.HTTP_400_BAD_REQUEST)
 
-            if paquetes_a_crear:
-                PaqueteTuristico.objects.bulk_create(paquetes_a_crear)
-            
-            if paquetes_a_actualizar:
-                PaqueteTuristico.objects.bulk_update(paquetes_a_actualizar, fields=[
-                    'descripcion', 'precio', 'duracion', 'capacidad', 
-                    'tipo_paquete', 'ubicacion', 'categoria_paquete', 'incluido'
-                ])
+            with transaction.atomic():
+                if paquetes_a_crear:
+                    PaqueteTuristico.objects.bulk_create(paquetes_a_crear)
+                if paquetes_a_actualizar:
+                    PaqueteTuristico.objects.bulk_update(paquetes_a_actualizar, fields=[
+                        'descripcion', 'precio', 'duracion', 'capacidad',
+                        'tipo_paquete', 'fecha_realizacion', 'ubicacion',
+                        'categoria_paquete', 'incluido', 'modalidades_turismo',
+                        'requisitos_participantes', 'condiciones_operacion',
+                        'medidas_seguridad', 'informacion_sostenibilidad',
+                        'certificacion_aventura', 'activo',
+                    ])
 
             return Response({
                 "mensaje": f"Se crearon {len(paquetes_a_crear)} y se actualizaron {len(paquetes_a_actualizar)} tours exitosamente.",
@@ -578,8 +1019,8 @@ class CargaMasivaPaquetesAPIView(APIView):
 
         except (Http404, APIException):
             raise
-        except Exception as e:
-            return Response({'error': f"Error al procesar el archivo: {'Error interno; contacte al soporte.'}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        except Exception:
+            return Response({'error': 'Error al procesar el archivo.'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 class CatalogoTours(APIView):
@@ -598,7 +1039,7 @@ class CatalogoTours(APIView):
             PaqueteTuristico.objects.filter(
                 activo=True,
                 tipo_paquete='fijo',
-                fecha_realizacion__lt=tz.now().date()
+                fecha_realizacion__lt=tz.localdate()
             ).update(activo=False)
 
             where_clauses = ["p.activo IS TRUE"]
@@ -642,17 +1083,18 @@ class CatalogoTours(APIView):
                         p.ubicacion, p.ubicacion AS ciudad, p.rating, p.activo,
                         p.fecha_realizacion, p.tipo_paquete, p.capacidad,
                         p.agencia_id, a.nombre_agencia,
-                        (CASE WHEN (a.nit IS NOT NULL OR a.rut IS NOT NULL OR a.rnt IS NOT NULL) THEN TRUE ELSE FALSE END) AS proveedor_validado,
+                        COALESCE(a.documentos_verificados_admin, FALSE) AS proveedor_validado,
+                        (CASE WHEN (COALESCE(TRIM(a.nit), '') <> '' OR COALESCE(TRIM(a.rut), '') <> '' OR COALESCE(TRIM(a.rnt), '') <> '') THEN TRUE ELSE FALSE END) AS documentacion_registrada,
                         p.categoria_paquete_id, c.nombre AS categoria_paquete_nombre,
-                        (SELECT COALESCE(SUM(dv.cantidad), 0) FROM autenticacion_detalles_venta dv WHERE dv.paquete = p.id) AS reservas_totales,
-                        (SELECT COUNT(ec.id) FROM autenticacion_experienciacalificacion ec JOIN autenticacion_detalles_venta dv ON dv.id = ec.detalle_venta_id WHERE dv.paquete = p.id) AS num_calificaciones,
+                        (SELECT COALESCE(SUM(dv.cantidad), 0) FROM autenticacion_detalles_venta dv JOIN autenticacion_venta v ON v.id = dv.venta_id WHERE dv.paquete = p.id AND v.estado_pago = 'Pagado' AND dv.estado NOT IN ('Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado')) AS reservas_totales,
+                        (SELECT COUNT(ec.id) FROM autenticacion_experienciacalificacion ec JOIN autenticacion_detalles_venta dv ON dv.id = ec.detalle_venta_id JOIN autenticacion_venta v ON v.id = dv.venta_id WHERE dv.paquete = p.id AND v.estado_pago = 'Pagado') AS num_calificaciones,
                         (SELECT COALESCE(MAX(act.nivel_riesgo), 0) FROM autenticacion_actividad act JOIN autenticacion_paqueteturistico_actividades pa ON pa.actividad_id = act.id WHERE pa.paqueteturistico_id = p.id) AS nivel_riesgo,
                         (SELECT COALESCE(SUM(rf.cantidad), 0) 
                          FROM autenticacion_reservafecha rf 
                          JOIN autenticacion_venta v ON v.id = rf.venta_id 
                          WHERE rf.paquete_id = p.id AND v.estado IN ('Completado', 'Pendiente')
                            AND v.id NOT IN (
-                               SELECT dv2.venta_id FROM autenticacion_detalles_venta dv2 WHERE dv2.paquete = p.id AND dv2.estado IN ('Cancelado', 'Rechazado')
+                               SELECT dv2.venta_id FROM autenticacion_detalles_venta dv2 WHERE dv2.paquete = p.id AND dv2.estado IN ('Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado')
                            )
                         ) AS reservas_completadas
                     FROM autenticacion_paqueteturistico p
@@ -670,6 +1112,8 @@ class CatalogoTours(APIView):
             p_ids = []
             for row in rows:
                 item = dict(zip(columns, row))
+                item['proveedor_validado'] = bool(item.get('proveedor_validado'))
+                item['documentacion_registrada'] = bool(item.get('documentacion_registrada'))
                 cap = item['capacidad'] or 0
                 res_comp = item['reservas_completadas'] or 0
                 if item['tipo_paquete'] == 'fijo' and item['fecha_realizacion']:
@@ -795,10 +1239,11 @@ class CatalogoProductos(APIView):
                     SELECT 
                         p.id, p.nombre, p.precio, p.stock, p.disponible, p.tipo_catalogo, p.rating, p.caracteristicas,
                         p.proveedor_id, pr.nombre_empresa AS nombre_proveedor,
-                        (CASE WHEN (pr.nit IS NOT NULL OR pr.rut IS NOT NULL) THEN TRUE ELSE FALSE END) AS proveedor_validado,
+                        COALESCE(pr.documentos_verificados_admin, FALSE) AS proveedor_validado,
+                        (CASE WHEN (COALESCE(TRIM(pr.nit), '') <> '' OR COALESCE(TRIM(pr.rut), '') <> '') THEN TRUE ELSE FALSE END) AS documentacion_registrada,
                         c.nombre AS nombre_categoria,
-                        (SELECT COALESCE(SUM(dv.cantidad), 0) FROM autenticacion_detalles_venta dv WHERE dv.producto = p.id) AS ventas_totales,
-                        (SELECT COUNT(ec.id) FROM autenticacion_experienciacalificacion ec JOIN autenticacion_detalles_venta dv ON dv.id = ec.detalle_venta_id WHERE dv.producto = p.id) AS num_calificaciones
+                        (SELECT COALESCE(SUM(dv.cantidad), 0) FROM autenticacion_detalles_venta dv JOIN autenticacion_venta v ON v.id = dv.venta_id WHERE dv.producto = p.id AND v.estado_pago = 'Pagado' AND dv.estado NOT IN ('Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado', 'Devuelto')) AS ventas_totales,
+                        (SELECT COUNT(ec.id) FROM autenticacion_experienciacalificacion ec JOIN autenticacion_detalles_venta dv ON dv.id = ec.detalle_venta_id JOIN autenticacion_venta v ON v.id = dv.venta_id WHERE dv.producto = p.id AND v.estado_pago = 'Pagado') AS num_calificaciones
                     FROM autenticacion_productos p
                     LEFT JOIN autenticacion_proveedor pr ON pr.usuario_ptr_id = p.proveedor_id
                     LEFT JOIN autenticacion_categorias c ON c.id = p.categorias_id
@@ -812,6 +1257,8 @@ class CatalogoProductos(APIView):
             prod_ids = []
             for row in rows:
                 item = dict(zip(columns, row))
+                item['proveedor_validado'] = bool(item.get('proveedor_validado'))
+                item['documentacion_registrada'] = bool(item.get('documentacion_registrada'))
                 caract = item.get('caracteristicas')
                 
                 # Formatear descripcion_corta, marca y modelo directamente
@@ -869,28 +1316,69 @@ class FavoritoView(APIView):
 
     def post(self, request):
         try:
-            producto_id = request.data.get('producto')
-            paquetes_id = request.data.get('paquetes')
-            
-            if not producto_id and not paquetes_id:
-                return Response({'error': 'Debe proporcionar un producto o un paquete.'}, status=status.HTTP_400_BAD_REQUEST)
+            if not isinstance(request.data, dict):
+                return Response(
+                    {'error': 'Formato de solicitud inválido.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
-            # Evitar duplicados de forma segura
-            favorito = Favoritos.objects.filter(
-                usuario=request.user,
-                producto_id=producto_id if producto_id else None,
-                paquetes_id=paquetes_id if paquetes_id else None
-            ).first()
-            
+            raw_producto = request.data.get('producto')
+            raw_paquetes = request.data.get('paquetes')
+
+            has_prod = raw_producto not in (None, '')
+            has_paq = raw_paquetes not in (None, '')
+            if has_prod == has_paq:
+                return Response(
+                    {'error': 'Debe proporcionar exactamente un producto o un paquete.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            def _parse_pos_int(val):
+                if isinstance(val, bool):
+                    return None
+                if isinstance(val, int):
+                    return val if 1 <= val <= 2147483647 else None
+                if isinstance(val, str):
+                    cleaned = val.strip()
+                    if cleaned.isascii() and cleaned.isdigit():
+                        parsed = int(cleaned)
+                        return parsed if 1 <= parsed <= 2147483647 else None
+                return None
+
+            producto_id = _parse_pos_int(raw_producto) if has_prod else None
+            paquetes_id = _parse_pos_int(raw_paquetes) if has_paq else None
+            if (has_prod and producto_id is None) or (has_paq and paquetes_id is None):
+                return Response(
+                    {'error': 'Identificador inválido.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if producto_id is not None and not Productos.objects.filter(pk=producto_id).exists():
+                return Response({'error': 'Producto no encontrado.'}, status=status.HTTP_404_NOT_FOUND)
+            if paquetes_id is not None and not PaqueteTuristico.objects.filter(pk=paquetes_id).exists():
+                return Response({'error': 'Paquete no encontrado.'}, status=status.HTTP_404_NOT_FOUND)
+
+            filtros = {
+                'usuario': request.user,
+                'producto_id': producto_id,
+                'paquetes_id': paquetes_id,
+            }
+            favorito = Favoritos.objects.filter(**filtros).first()
+
             created = False
             if not favorito:
-                favorito = Favoritos.objects.create(
-                    usuario=request.user,
-                    producto_id=producto_id if producto_id else None,
-                    paquetes_id=paquetes_id if paquetes_id else None
-                )
-                created = True
-                
+                try:
+                    with transaction.atomic():
+                        favorito = Favoritos.objects.create(**filtros)
+                    created = True
+                except IntegrityError:
+                    favorito = Favoritos.objects.filter(**filtros).first()
+                    if not favorito:
+                        return Response(
+                            {'error': 'No se pudo registrar el favorito.'},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+
             serializer = FavoritoSerializer(favorito)
             return Response(serializer.data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
         except (Http404, APIException):
@@ -924,7 +1412,10 @@ class CarritoView(APIView):
 
     def post(self, request):
         from .compras import entero_positivo, fecha_item
+        from .serializers import calcular_cupos_disponibles
         from rest_framework.exceptions import ValidationError
+        if not isinstance(request.data, dict):
+            raise ValidationError({'error': 'Formato de solicitud inválido.'})
         producto_id, paquete_id = request.data.get('producto'), request.data.get('paquetes')
         if bool(producto_id) == bool(paquete_id):
             raise ValidationError({'error': 'Seleccione exactamente un producto o paquete.'})
@@ -940,7 +1431,19 @@ class CarritoView(APIView):
             if not hasattr(request.user, 'turista'):
                 return Response({'error': 'Solo turistas pueden reservar paquetes.'}, status=403)
             obj = get_object_or_404(PaqueteTuristico, pk=ident, activo=True)
-            fecha = fecha_item(obj, request.data.get('fecha_reserva'))
+            if obj.tipo_paquete == 'fijo' and obj.fecha_realizacion and obj.fecha_realizacion < timezone.localdate():
+                obj.activo = False
+                obj.save(update_fields=['activo'])
+                raise Http404
+            raw_fecha = request.data.get('fecha_reserva')
+            if obj.tipo_paquete == 'flexible' and (raw_fecha is None or str(raw_fecha).strip() == ''):
+                fecha = None
+                if cantidad > obj.capacidad:
+                    raise ValidationError({'error': 'Cupos insuficientes.'})
+            else:
+                fecha = fecha_item(obj, raw_fecha)
+                if calcular_cupos_disponibles(obj, fecha) < cantidad:
+                    raise ValidationError({'error': 'Cupos insuficientes.'})
         carrito, _ = Carrito.objects.get_or_create(usuario=request.user, status=True)
         item, created = Items.objects.update_or_create(carrito=carrito,
             producto_id=ident if producto_id else None, paquetes_id=ident if paquete_id else None,
@@ -949,14 +1452,34 @@ class CarritoView(APIView):
 
     def patch(self, request, pk=None):
         from .compras import entero_positivo, fecha_item
+        from .serializers import calcular_cupos_disponibles
         from rest_framework.exceptions import ValidationError
+        if not isinstance(request.data, dict):
+            raise ValidationError({'error': 'Formato de solicitud inválido.'})
         item = get_object_or_404(Items, pk=pk, carrito__usuario=request.user)
         if 'cantidad' in request.data:
             item.cantidad = entero_positivo(request.data['cantidad'])
-        if item.producto_id and item.cantidad > item.producto.stock:
-            raise ValidationError({'error': 'Stock insuficiente.'})
+        if item.producto_id:
+            if not item.producto.disponible or item.cantidad > item.producto.stock:
+                raise ValidationError({'error': 'Stock insuficiente.'})
         if 'fecha_reserva' in request.data and item.paquetes_id:
-            item.fecha_reserva = fecha_item(item.paquetes, request.data['fecha_reserva'])
+            raw_fecha = request.data['fecha_reserva']
+            if item.paquetes.tipo_paquete == 'flexible' and (raw_fecha is None or str(raw_fecha).strip() == ''):
+                item.fecha_reserva = None
+            else:
+                item.fecha_reserva = fecha_item(item.paquetes, raw_fecha)
+        if item.paquetes_id:
+            if not item.paquetes.activo or (
+                item.paquetes.tipo_paquete == 'fijo'
+                and item.paquetes.fecha_realizacion
+                and item.paquetes.fecha_realizacion < timezone.localdate()
+            ):
+                raise ValidationError({'error': 'Paquete no disponible.'})
+            fecha_ref = item.fecha_reserva or (
+                item.paquetes.fecha_realizacion if item.paquetes.tipo_paquete == 'fijo' else None
+            )
+            if calcular_cupos_disponibles(item.paquetes, fecha_ref) < item.cantidad:
+                raise ValidationError({'error': 'Cupos insuficientes.'})
         item.precio = item.producto.precio if item.producto_id else item.paquetes.precio
         item.save()
         return Response(CarritoItemSerializer(item).data)
@@ -986,6 +1509,10 @@ class DetalleTourPublico(APIView):
 
     def get(self, request, pk):
         tour = get_object_or_404(PaqueteTuristico, pk=pk, activo=True)
+        if tour.tipo_paquete == 'fijo' and tour.fecha_realizacion and tour.fecha_realizacion < timezone.localdate():
+            tour.activo = False
+            tour.save(update_fields=['activo'])
+            raise Http404
         serializer = SerializerDetalleTour(tour)
         return Response(serializer.data)
 
@@ -1023,15 +1550,24 @@ class DashboardKPIsView(APIView):
 
     def get(self, request):
         user = request.user
-        months_range = int(request.query_params.get('months', 24))
-        filter_month = request.query_params.get('month')
-        filter_year = request.query_params.get('year')
-        
-        # Valores por defecto para el filtro (Mes actual si no se especifica)
-        now = timezone.now()
-        month = int(filter_month) if filter_month else now.month
-        year = int(filter_year) if filter_year else now.year
-        
+        now = timezone.localtime()
+
+        def _parse_query_int(param_name, default_val, min_val, max_val):
+            raw = request.query_params.get(param_name)
+            if raw is None or str(raw).strip() == '':
+                return default_val
+            cleaned = str(raw).strip()
+            if not (cleaned.isascii() and cleaned.isdigit()):
+                raise ValidationError({param_name: f'El parámetro {param_name} debe ser un entero válido.'})
+            val = int(cleaned)
+            if not (min_val <= val <= max_val):
+                raise ValidationError({param_name: f'El parámetro {param_name} debe estar entre {min_val} y {max_val}.'})
+            return val
+
+        months_range = _parse_query_int('months', 24, 1, 60)
+        month = _parse_query_int('month', now.month, 1, 12)
+        year = _parse_query_int('year', now.year, 2000, 2100)
+
         if hasattr(user, 'agencia'):
             return self._get_agencia_kpis(user, months_range, month, year)
         elif hasattr(user, 'proveedor'):
@@ -1041,56 +1577,57 @@ class DashboardKPIsView(APIView):
 
     def _get_agencia_kpis(self, user, range_months=24, month=None, year=None):
         from .models import PaqueteTuristico, Detalles_Venta, ExperienciaCalificacion
-        from datetime import date
-        
-        # Rango del mes seleccionado
+
+        bogota_tz = timezone.get_current_timezone()
         start_date = date(year, month, 1)
         last_day = calendar.monthrange(year, month)[1]
         end_date = date(year, month, last_day)
 
         paquetes_ids = PaqueteTuristico.objects.filter(agencia_id=user.id).values_list('id', flat=True)
-        detalles_base = Detalles_Venta.objects.filter(paquete__in=paquetes_ids)
+        detalles_base = Detalles_Venta.objects.filter(paquete__in=paquetes_ids, venta__estado_pago='Pagado')
+        estados_excluidos = ['Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado']
         
         # Filtrar detalles por el mes seleccionado para los KPIs
         detalles_mes = detalles_base.filter(venta__fecha__date__range=[start_date, end_date])
         
         # 1. Ingresos del Mes
-        ingresos_total = detalles_mes.exclude(estado__in=['Cancelado', 'Rechazado']).aggregate(
+        ingresos_total = detalles_mes.exclude(estado__in=estados_excluidos).aggregate(
             total=Sum(models.F('precio_unitario') * models.F('cantidad'), output_field=models.DecimalField())
         )['total'] or Decimal('0.00')
         
         # 2. Tours Vendidos en el Mes
-        tours_vendidos = detalles_mes.exclude(estado__in=['Cancelado', 'Rechazado']).aggregate(
+        tours_vendidos = detalles_mes.exclude(estado__in=estados_excluidos).aggregate(
             total=Sum('cantidad')
         )['total'] or 0
         
-        # 3. Satisfacci├│n Promedio del Mes
+        # 3. Satisfacción Promedio del Mes
         satisfaccion = ExperienciaCalificacion.objects.filter(
             detalle_venta__paquete__in=paquetes_ids,
+            detalle_venta__venta__estado_pago='Pagado',
             detalle_venta__venta__fecha__date__range=[start_date, end_date]
         ).aggregate(avg=Avg('puntuacion'))['avg'] or 0
         
         # 4. Reservas Pendientes del Mes
         pendientes = detalles_mes.filter(estado='Confirmado').count()
         
-        # 5. Datos para el gr├ífico diario (D├¡as del mes seleccionado)
+        # 5. Datos para el gráfico diario (Días del mes seleccionado)
         ventas_historico = detalles_base.filter(
             venta__fecha__date__range=[start_date, end_date]
-        ).exclude(estado__in=['Cancelado', 'Rechazado']).annotate(
-            dia=TruncDate('venta__fecha')
+        ).exclude(estado__in=estados_excluidos).annotate(
+            dia=TruncDate('venta__fecha', tzinfo=bogota_tz)
         ).values('dia').annotate(
             total=Sum(models.F('precio_unitario') * models.F('cantidad'), output_field=models.DecimalField())
         ).order_by('dia')
 
-        # Formatear datos para el gr├ífico
+        # Formatear datos para el gráfico
         labels = []
         series = []
         stats_dict = { v['dia']: float(v['total']) for v in ventas_historico }
         
-        # Iterar todos los d├¡as del mes seleccionado
+        # Iterar todos los días del mes seleccionado
         current_day = start_date
-        # Solo mostrar hasta el d├¡a actual si es el mes actual, sino todo el mes
-        today_date = timezone.now().date()
+        # Solo mostrar hasta el día actual si es el mes actual, sino todo el mes
+        today_date = timezone.localdate()
         limit_date = end_date if end_date < today_date else today_date
         
         while current_day <= limit_date:
@@ -1099,18 +1636,20 @@ class DashboardKPIsView(APIView):
             current_day += timedelta(days=1)
 
 
-        # 6. Datos para el gr├ífico de barras (Rango variable relativo al mes seleccionado)
-        # Calculamos la fecha de inicio del rango (X meses atr├ís desde el mes seleccionado)
+        # 6. Datos para el gráfico de barras (Rango variable relativo al mes seleccionado)
+        # Calculamos la fecha de inicio del rango (X meses atrás desde el mes seleccionado)
         rel_year = year
         rel_month = month - (range_months - 1)
         while rel_month <= 0:
             rel_month += 12
             rel_year -= 1
         
-        start_date_range = date(rel_year, rel_month, 1)
-        ventas_mensuales = detalles_base.exclude(estado__in=['Cancelado', 'Rechazado']).annotate(
-            mes_trunc=TruncMonth('venta__fecha')
-        ).filter(mes_trunc__gte=start_date_range).values('mes_trunc').annotate(
+        start_dt_range = timezone.make_aware(datetime(rel_year, rel_month, 1, 0, 0, 0), bogota_tz)
+        ventas_mensuales = detalles_base.exclude(estado__in=estados_excluidos).filter(
+            venta__fecha__gte=start_dt_range
+        ).annotate(
+            mes_trunc=TruncMonth('venta__fecha', tzinfo=bogota_tz)
+        ).values('mes_trunc').annotate(
             total=Sum(models.F('precio_unitario') * models.F('cantidad'), output_field=models.DecimalField())
         ).order_by('mes_trunc')
 
@@ -1126,8 +1665,7 @@ class DashboardKPIsView(APIView):
                 y -= 1
             
             key = f"{y}-{m:02d}"
-            import datetime
-            d_obj = datetime.date(y, m, 1)
+            d_obj = date(y, m, 1)
             monthly_labels.append(d_obj.strftime('%b %Y'))
             monthly_series.append(stats_monthly_dict.get(key, 0.0))
 
@@ -1148,7 +1686,7 @@ class DashboardKPIsView(APIView):
                 {
                     'title': "Satisfacción Promedio", 
                     'value': f"{satisfaccion:.1f} ★",
-                    'trend': f"Basado en {ExperienciaCalificacion.objects.filter(detalle_venta__paquete__in=paquetes_ids).count()} reseñas", 
+                    'trend': f"Basado en {ExperienciaCalificacion.objects.filter(detalle_venta__paquete__in=paquetes_ids, detalle_venta__venta__estado_pago='Pagado').count()} reseñas", 
                     'trendType': "neutral"
                 },
                 {
@@ -1179,66 +1717,64 @@ class DashboardKPIsView(APIView):
         })
 
     def _get_proveedor_kpis(self, user, range_months=24, month=None, year=None):
-        from .models import Productos, Detalles_Venta, ExperienciaCalificacion, Venta
-        from datetime import date
-        
-        # Rango del mes seleccionado
+        from .models import Productos, Detalles_Venta, ExperienciaCalificacion
+
+        bogota_tz = timezone.get_current_timezone()
         start_date = date(year, month, 1)
         last_day = calendar.monthrange(year, month)[1]
         end_date = date(year, month, last_day)
 
         productos_qs = Productos.objects.filter(proveedor_id=user.id)
         productos_ids = productos_qs.values_list('id', flat=True)
-        detalles_base = Detalles_Venta.objects.filter(producto__in=productos_ids)
+        detalles_base = Detalles_Venta.objects.filter(producto__in=productos_ids, venta__estado_pago='Pagado')
+        estados_excluidos = ['Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado', 'Devuelto']
         
         # Filtrar detalles por el mes seleccionado
         detalles_mes = detalles_base.filter(venta__fecha__date__range=[start_date, end_date])
         
         # 1. Total Productos Vendidos en el Mes
-        vendidos_cont = detalles_mes.exclude(estado__in=['Cancelado', 'Rechazado']).aggregate(
+        vendidos_cont = detalles_mes.exclude(estado__in=estados_excluidos).aggregate(
             total=Sum('cantidad')
         )['total'] or 0
         
         # 2. Ingresos del Mes
-        ingresos_total = detalles_mes.exclude(estado__in=['Cancelado', 'Rechazado']).aggregate(
+        ingresos_total = detalles_mes.exclude(estado__in=estados_excluidos).aggregate(
             total=Sum(models.F('precio_unitario') * models.F('cantidad'), output_field=models.DecimalField())
         )['total'] or Decimal('0.00')
         
-        # 3. Productos Activos (Este es absoluto, pero podr├¡amos filtrarlo si fuera necesario)
+        # 3. Productos Activos (Este es absoluto, pero podríamos filtrarlo si fuera necesario)
         activos = productos_qs.filter(disponible=True).count()
         
         # 4. Pedidos Pendientes del Mes
         pendientes = detalles_mes.filter(estado='Pendiente de Empaque').count()
         
-        # 5. Calificaci├│n Promedio del Mes
+        # 5. Calificación Promedio del Mes
         satisfaccion = ExperienciaCalificacion.objects.filter(
             detalle_venta__producto__in=productos_ids,
+            detalle_venta__venta__estado_pago='Pagado',
             detalle_venta__venta__fecha__date__range=[start_date, end_date]
         ).aggregate(avg=Avg('puntuacion'))['avg'] or 0
         
         # 6. Total Clientes del Mes
-        clientes = Venta.objects.filter(
-            detalles_venta__producto__in=productos_ids,
-            fecha__date__range=[start_date, end_date]
-        ).distinct().count()
+        clientes = detalles_mes.exclude(estado__in=estados_excluidos).values('venta_id').distinct().count()
         
-        # 7. Datos para el gr├ífico diario (D├¡as del mes seleccionado)
+        # 7. Datos para el gráfico diario (Días del mes seleccionado)
         ventas_historico = detalles_base.filter(
             venta__fecha__date__range=[start_date, end_date]
-        ).exclude(estado__in=['Cancelado', 'Rechazado']).annotate(
-            dia=TruncDate('venta__fecha')
+        ).exclude(estado__in=estados_excluidos).annotate(
+            dia=TruncDate('venta__fecha', tzinfo=bogota_tz)
         ).values('dia').annotate(
             total=Sum(models.F('precio_unitario') * models.F('cantidad'), output_field=models.DecimalField())
         ).order_by('dia')
 
-        # Formatear datos para el gr├ífico
+        # Formatear datos para el gráfico
         labels = []
         series = []
         stats_dict = { v['dia']: float(v['total']) for v in ventas_historico }
         
-        # Iterar todos los d├¡as del mes
+        # Iterar todos los días del mes
         current_day = start_date
-        today_date = timezone.now().date()
+        today_date = timezone.localdate()
         limit_date = end_date if end_date < today_date else today_date
         
         while current_day <= limit_date:
@@ -1247,17 +1783,19 @@ class DashboardKPIsView(APIView):
             current_day += timedelta(days=1)
 
 
-        # 8. Datos para el gr├ífico de barras (Rango variable relativo al mes seleccionado)
+        # 8. Datos para el gráfico de barras (Rango variable relativo al mes seleccionado)
         rel_year = year
         rel_month = month - (range_months - 1)
         while rel_month <= 0:
             rel_month += 12
             rel_year -= 1
         
-        start_date_range = date(rel_year, rel_month, 1)
-        ventas_mensuales = detalles_base.exclude(estado__in=['Cancelado', 'Rechazado']).annotate(
-            mes_trunc=TruncMonth('venta__fecha')
-        ).filter(mes_trunc__gte=start_date_range).values('mes_trunc').annotate(
+        start_dt_range = timezone.make_aware(datetime(rel_year, rel_month, 1, 0, 0, 0), bogota_tz)
+        ventas_mensuales = detalles_base.exclude(estado__in=estados_excluidos).filter(
+            venta__fecha__gte=start_dt_range
+        ).annotate(
+            mes_trunc=TruncMonth('venta__fecha', tzinfo=bogota_tz)
+        ).values('mes_trunc').annotate(
             total=Sum(models.F('precio_unitario') * models.F('cantidad'), output_field=models.DecimalField())
         ).order_by('mes_trunc')
 
@@ -1273,8 +1811,7 @@ class DashboardKPIsView(APIView):
                 y -= 1
             
             key = f"{y}-{m:02d}"
-            import datetime
-            d_obj = datetime.date(y, m, 1)
+            d_obj = date(y, m, 1)
             monthly_labels.append(d_obj.strftime('%b %Y'))
             monthly_series.append(stats_monthly_dict.get(key, 0.0))
 
@@ -1485,10 +2022,7 @@ class PerfilFotoView(APIView):
         archivo = request.FILES.get('foto') or request.FILES.get('portada')
         if not archivo:
             return Response({'error': 'No se proporcionó ningún archivo. Usa el campo "foto" o "portada".'}, status=status.HTTP_400_BAD_REQUEST)
-        if archivo.content_type not in IMAGEN_PERFIL_FORMATOS:
-            return Response({'error': 'Solo se permiten imágenes JPG, PNG, WEBP o GIF.'}, status=status.HTTP_400_BAD_REQUEST)
-        if archivo.size > IMAGEN_PERFIL_MAX_BYTES:
-            return Response({'error': f'La imagen no puede superar los {IMAGEN_PERFIL_MAX_BYTES // (1024 * 1024)} MB.'}, status=status.HTTP_400_BAD_REQUEST)
+        validar_archivo_imagen(archivo, max_bytes=MAX_IMAGEN_PERFIL_BYTES)
 
         anterior = getattr(cuenta, campo)
         try:
@@ -1512,60 +2046,36 @@ class PerfilFotoView(APIView):
             _borrar_imagen_remota(anterior)
         return Response({'foto_url': None}, status=status.HTTP_200_OK)
 
-# --- VISTA MOCK PARA VALIDACIÓN DE CREDENCIALES LEGALES ---
-class VerificarCredenciales(APIView):
-    throttle_classes = [CredentialsThrottle]
-    """
-    Simula la validación de un NIT o RNT contra una base de datos estatal.
-    """
-    permission_classes = [IsAuthenticated]
+class ConfigLegalView(APIView):
+    """Expone la información legal corporativa y la política unificada de cancelación."""
+    authentication_classes = []
+    permission_classes = [AllowAny]
 
-    def post(self, request):
-        tipo = request.data.get('tipo', '').upper() # 'NIT' o 'RNT'
-        numero = request.data.get('numero', '')
-
-        if not tipo or not numero:
-            return Response(
-                {"error": "Debe proporcionar el tipo de documento y el número."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        # 1. Simular latencia de red (2 segundos asíncronos en el cliente)
-        time.sleep(2)
-
-        # 2. Leer base de datos mock
-        fixture_path = os.path.join(settings.BASE_DIR, 'autenticacion', 'fixtures', 'datos_gobierno.json')
-        
-        try:
-            with open(fixture_path, 'r', encoding='utf-8') as f:
-                db_gobierno = json.load(f)
-            
-            # 3. Validar existencia
-            lista_blanca = db_gobierno.get(tipo, [])
-            
-            if str(numero) in [str(x) for x in lista_blanca]:
-                return Response({
-                    "valido": True,
-                    "mensaje": f"El {tipo} {numero} ha sido verificado exitosamente en la base de datos del Estado."
-                }, status=status.HTTP_200_OK)
-            else:
-                return Response({
-                    "valido": False,
-                    "mensaje": f"No se encontró registro para el {tipo} proporcionado."
-                }, status=status.HTTP_404_NOT_FOUND)
-
-        except FileNotFoundError:
-            return Response(
-                {"error": "Base de datos de gobierno no disponible (Mock file not found)."},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE
-            )
-        except (Http404, APIException):
-            raise
-        except Exception as e:
-            return Response(
-                {"error": f"Error interno al validar: {'Error interno; contacte al soporte.'}"},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
+    def get(self, request):
+        return Response({
+            'razon_social': getattr(settings, 'CORPORATE_LEGAL_NAME', 'Amazonia Viva'),
+            'nit': getattr(settings, 'CORPORATE_NIT', ''),
+            'rnt': getattr(settings, 'CORPORATE_RNT', ''),
+            'correo_soporte': getattr(settings, 'CORPORATE_SUPPORT_EMAIL', ''),
+            'correo_privacidad': getattr(settings, 'CORPORATE_PRIVACY_EMAIL', ''),
+            'telefono_soporte': getattr(settings, 'CORPORATE_SUPPORT_PHONE', ''),
+            'ciudad': getattr(settings, 'CORPORATE_CITY', 'Leticia, Amazonas - Colombia'),
+            'politica_cancelacion': {
+                'tours': [
+                    {'min_dias': 30, 'max_dias': None, 'porcentaje': 100, 'etiqueta': '30 o más días antes: Reembolso del 100%'},
+                    {'min_dias': 15, 'max_dias': 29, 'porcentaje': 80, 'etiqueta': '15 a 29 días antes: Reembolso del 80%'},
+                    {'min_dias': 7, 'max_dias': 14, 'porcentaje': 40, 'etiqueta': '7 a 14 días antes: Reembolso del 40%'},
+                    {'min_dias': 0, 'max_dias': 6, 'porcentaje': 0, 'etiqueta': 'Menos de 7 días (0 a 6 días): Sin reembolso'},
+                ],
+                'productos': {
+                    'cancelacion_gratuita_estado': 'Pendiente de Empaque',
+                    'nota_en_ruta': 'Una vez enviado (Enviado, En Tránsito o Llegó), espera la entrega para solicitar devolución.',
+                    'retracto_dias_habiles': 5,
+                },
+                'pedidos_pendientes_minutos': 30,
+                'requiere_conciliacion': True,
+            },
+        })
 
 class ConfirmarPasswordView(APIView):
     throttle_classes = [CredentialsThrottle]
@@ -1575,9 +2085,12 @@ class ConfirmarPasswordView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        if not isinstance(request.data, dict):
+            return Response({"error": "Formato de solicitud inválido."}, status=status.HTTP_400_BAD_REQUEST)
+
         password = request.data.get('password')
-        
-        if not password:
+
+        if not isinstance(password, str) or not password:
             return Response(
                 {"error": "La contraseña es obligatoria."},
                 status=status.HTTP_400_BAD_REQUEST
@@ -1601,6 +2114,8 @@ class ProcesarPagoView(APIView):
         if settings.PAYMENT_PROVIDER == 'wompi' and settings.CHECKOUT_MODE == 'pending':
             from .wompi import verificar_configuracion
             verificar_configuracion()
+        if not isinstance(request.data, dict):
+            return Response({'error': 'Formato de solicitud inválido.'}, status=status.HTTP_400_BAD_REQUEST)
         try:
             venta, created = procesar_compra(request.user, request.data)
         except ValidationError:
@@ -1634,13 +2149,14 @@ class MisReservasView(APIView):
 
             detalles = list(Detalles_Venta.objects.filter(
                 venta__usuario=request.user,
-                paquete__gt=0,
+                venta__estado_pago='Pagado',
+                paquete__isnull=False,
             ).select_related('venta').order_by('-venta__fecha'))
 
             if not detalles:
                 return Response([], status=status.HTTP_200_OK)
 
-            paquete_ids = list(set(d.paquete for d in detalles if d.paquete))
+            paquete_ids = list(set(d.paquete_id for d in detalles if d.paquete_id))
             venta_ids = list(set(d.venta_id for d in detalles if d.venta_id))
             detalle_ids = [d.id for d in detalles]
 
@@ -1680,7 +2196,7 @@ class MisReservasView(APIView):
             detalles_a_actualizar = []
 
             for detalle in detalles:
-                paquete = paquetes_map.get(detalle.paquete)
+                paquete = paquetes_map.get(detalle.paquete_id)
                 if not paquete:
                     continue
 
@@ -1738,6 +2254,21 @@ class MisReservasView(APIView):
                 calif_data = calificaciones_map.get(detalle.id, None)
                 p_unit = float(detalle.precio_unitario) if detalle.precio_unitario else 0.0
                 cant = detalle.cantidad or 1
+                precio_total_decimal = (detalle.precio_unitario or Decimal('0.00')) * cant
+
+                politica_cancelacion = None
+                if fecha_actividad:
+                    try:
+                        fa_obj = date_type.fromisoformat(fecha_actividad)
+                        if fa_obj >= hoy:
+                            from .operaciones_pedidos import calcular_politica_cancelacion_tour
+                            politica_cancelacion = calcular_politica_cancelacion_tour(
+                                fa_obj,
+                                precio_total=precio_total_decimal,
+                                fecha_referencia=hoy,
+                            )
+                    except Exception:
+                        politica_cancelacion = None
 
                 resultado.append({
                     'id': detalle.id,
@@ -1758,7 +2289,8 @@ class MisReservasView(APIView):
                     'calificacion': calif_data,
                     'requerimientos': requerimientos,
                     'viajeros': viajeros_lista,
-                    'fecha_compra': str(detalle.venta.fecha.date()) if (detalle.venta and detalle.venta.fecha) else '',
+                    'fecha_compra': str(timezone.localdate(detalle.venta.fecha)) if (detalle.venta and detalle.venta.fecha) else '',
+                    'politica_cancelacion': politica_cancelacion,
                 })
 
             if detalles_a_actualizar:
@@ -1777,15 +2309,35 @@ class CancelarReservaView(APIView):
     permission_classes = [IsTurista]
     """
     PATCH /api/mis-reservas/<pk>/cancelar/
-    Cancela una reserva de paquete turístico del turista autenticado.
-    Si la fecha de actividad es 8 o más días a futuro, restaura los cupos
-    eliminando el registro ReservaFecha correspondiente.
+    Cancela una reserva de paquete turístico del turista autenticado si
+    fecha_actividad >= hoy (America/Bogota), libera cupos inmediatamente y
+    calcula el reembolso estimado según la política vigente.
     """
 
     def patch(self, request, pk):
-        from .operaciones_pedidos import cancelar_tour
-        cancelar_tour(pk, request.user)
-        return Response({'exito': True, 'cupos_restaurados': True, 'mensaje': 'Reserva cancelada. La devolución monetaria requiere conciliación.'})
+        from .operaciones_pedidos import cancelar_tour, calcular_politica_cancelacion_tour
+        detalle = cancelar_tour(pk, request.user)
+        reserva = ReservaFecha.objects.filter(venta=detalle.venta, paquete_id=detalle.paquete_id).first()
+        fecha_act = reserva.fecha if reserva else detalle.paquete.fecha_realizacion
+        politica = calcular_politica_cancelacion_tour(
+            fecha_act,
+            precio_total=(detalle.precio_unitario or Decimal('0.00')) * (detalle.cantidad or 1),
+        )
+        pct = politica['porcentaje_reembolso']
+        if pct > 0:
+            mensaje = f"Reserva cancelada y cupos liberados. Devolución estimada: {pct}% (requiere conciliación)."
+        else:
+            mensaje = "Reserva cancelada y cupos liberados. Sin reembolso por cancelación con menos de 7 días de anticipación."
+
+        return Response({
+            'exito': True,
+            'cupos_restaurados': True,
+            'dias_anticipacion': politica['dias_anticipacion'],
+            'porcentaje_reembolso': pct,
+            'monto_reembolso_estimado': politica['monto_reembolso_estimado'],
+            'requiere_conciliacion': pct > 0,
+            'mensaje': mensaje,
+        })
 
 
 class GestionLogisticaAgenciaAPIView(APIView):
@@ -1808,7 +2360,7 @@ class GestionLogisticaAgenciaAPIView(APIView):
 
             # 1. Listado de paquetes de la agencia
             paquetes_obj = PaqueteTuristico.objects.filter(agencia_id=user.pk)
-            hoy = date.today()
+            hoy = timezone.localdate()
             for p in paquetes_obj:
                 cupos = calcular_cupos_disponibles(p, hoy)
                 paquetes_list.append({
@@ -1820,11 +2372,17 @@ class GestionLogisticaAgenciaAPIView(APIView):
 
             # 2. Reservas Agrupadas
             detalles_dict = {}
-            detalles_qs = Detalles_Venta.objects.filter(paquete__in=paquetes_obj.values_list('id', flat=True))
+            detalles_qs = Detalles_Venta.objects.filter(
+                paquete__in=paquetes_obj.values_list('id', flat=True),
+                venta__estado_pago='Pagado',
+            )
             for det in detalles_qs:
-                detalles_dict[(det.venta_id, det.paquete)] = det
+                detalles_dict[(det.venta_id, det.paquete_id)] = det
 
-            reservas_query = ReservaFecha.objects.filter(paquete__agencia_id=user.pk).select_related('paquete', 'venta', 'venta__usuario').order_by('fecha')
+            reservas_query = ReservaFecha.objects.filter(
+                paquete__agencia_id=user.pk,
+                venta__estado_pago='Pagado',
+            ).select_related('paquete', 'venta', 'venta__usuario').order_by('fecha')
             
             agrupado_por_pk = {}
             agrupado_por_pk_rechazados = {}
@@ -1838,7 +2396,7 @@ class GestionLogisticaAgenciaAPIView(APIView):
                 precio_item = float(detalle.precio_unitario) if detalle else float(res.paquete.precio)
                 detalle_id = detalle.id if detalle else None
 
-                is_rejected = (estado_item in ['Cancelado', 'Rechazado'])
+                is_rejected = (estado_item in ['Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado'])
                 current_agrupado = agrupado_por_pk_rechazados if is_rejected else agrupado_por_pk
 
                 if pk_id not in current_agrupado:
@@ -1917,7 +2475,7 @@ class GestionLogisticaAgenciaAPIView(APIView):
             # Barrido de seguridad para rechazados sin ReservaFecha
             for (v_id, p_id), det in detalles_dict.items():
                 estado_det = str(det.estado).strip().title()
-                if estado_det in ['Cancelado', 'Rechazado'] and (v_id, p_id) not in procesados:
+                if estado_det in ['Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado'] and (v_id, p_id) not in procesados:
                     if p_id not in agrupado_por_pk_rechazados:
                         pk_obj = next((p for p in paquetes_obj if p.id == p_id), None)
                         if not pk_obj: continue
@@ -1933,7 +2491,7 @@ class GestionLogisticaAgenciaAPIView(APIView):
                             'reservasPorFecha': {}
                         }
                     
-                    f_res = str(det.fecha_reserva if hasattr(det, 'fecha_reserva') and det.fecha_reserva else det.venta.fecha.date())
+                    f_res = str(det.fecha_reserva if hasattr(det, 'fecha_reserva') and det.fecha_reserva else timezone.localdate(det.venta.fecha))
                     if f_res not in agrupado_por_pk_rechazados[p_id]['reservasPorFecha']:
                         agrupado_por_pk_rechazados[p_id]['reservasPorFecha'][f_res] = {'fecha': f_res, 'totalTuristas': 0, 'turistas': []}
                     
@@ -1964,16 +2522,36 @@ class GestionLogisticaAgenciaAPIView(APIView):
                 if pk_data['totalReservas'] > 0: rechazados_agrupados.append(pk_data)
 
             # 3. Bitácora de Cancelaciones
-            detalles_cancelados = Detalles_Venta.objects.filter(paquete__in=paquetes_obj.values_list('id', flat=True), estado='Cancelado').select_related('venta')
+            detalles_cancelados = Detalles_Venta.objects.filter(
+                paquete__in=paquetes_obj.values_list('id', flat=True),
+                venta__estado_pago='Pagado',
+                estado__in=['Cancelado', 'Rechazado', 'Reembolso', 'Reembolsado'],
+            ).select_related('venta')
             for dc in detalles_cancelados:
-                p_info = next((p for p in paquetes_list if p['id'] == dc.paquete), None)
-                reserva_fecha = ReservaFecha.objects.filter(venta=dc.venta, paquete__id=dc.paquete).first()
+                p_info = next((p for p in paquetes_list if p['id'] == dc.paquete_id), None)
+                reserva_fecha = ReservaFecha.objects.filter(venta=dc.venta, paquete_id=dc.paquete_id).first()
+                precio_total_item = float((dc.precio_unitario or Decimal('0.00')) * (dc.cantidad or 1))
+                if dc.estado == 'Rechazado':
+                    cancelado_por = 'Agencia'
+                    porcentaje_reembolso = 100
+                    monto_reembolso = precio_total_item
+                elif dc.estado in ('Reembolso', 'Reembolsado'):
+                    cancelado_por = 'Pasarela'
+                    porcentaje_reembolso = 100
+                    monto_reembolso = precio_total_item
+                else:
+                    cancelado_por = 'Turista'
+                    porcentaje_reembolso = None
+                    monto_reembolso = None
                 cancelaciones_list.append({
                     'id_reserva': f"{dc.venta.id}",
                     'paquete_nombre': p_info['nombre'] if p_info else "Paquete",
                     'fecha_salida': str(reserva_fecha.fecha) if reserva_fecha else "N/A",
-                    'fecha_cancelacion': str(dc.venta.fecha),
-                    'monto_reembolso': float(dc.precio_unitario * dc.cantidad)
+                    'fecha_cancelacion': str(timezone.localdate(dc.venta.fecha)),
+                    'estado': dc.estado,
+                    'cancelado_por': cancelado_por,
+                    'porcentaje_reembolso': porcentaje_reembolso,
+                    'monto_reembolso': monto_reembolso,
                 })
             cancelaciones_list = sorted(cancelaciones_list, key=lambda x: x['fecha_salida'], reverse=True)
 
@@ -2016,7 +2594,10 @@ class GestionLogisticaProveedorAPIView(APIView):
                     'cupos_disponibles': prod.stock
                 })
             
-            ventas_prod = Detalles_Venta.objects.filter(producto__in=productos_obj.values_list('id', flat=True)).select_related('venta', 'venta__usuario')
+            ventas_prod = Detalles_Venta.objects.filter(
+                producto__in=productos_obj.values_list('id', flat=True),
+                venta__estado_pago='Pagado',
+            ).select_related('venta', 'venta__usuario')
 
             from django.utils import timezone
             from datetime import timedelta
@@ -2036,11 +2617,11 @@ class GestionLogisticaProveedorAPIView(APIView):
             agrupado_por_prod_rechazados = {}
 
             for vp in ventas_prod:
-                prod_id = vp.producto
+                prod_id = vp.producto_id
                 prod_obj = next((p for p in productos_obj if p.id == prod_id), None)
                 if not prod_obj: continue
 
-                is_rejected_p = (vp.estado in ['Cancelado', 'Rechazado'])
+                is_rejected_p = (vp.estado in ['Cancelado', 'Rechazado', 'Reembolsado', 'Devuelto'])
                 current_ag_p = agrupado_por_prod_rechazados if is_rejected_p else agrupado_por_prod
 
                 if prod_id not in current_ag_p:
@@ -2050,7 +2631,7 @@ class GestionLogisticaProveedorAPIView(APIView):
                         'reservasPorFecha': {}
                     }
                 
-                fecha_str = str(vp.venta.fecha.date())
+                fecha_str = str(timezone.localdate(vp.venta.fecha))
                 if fecha_str not in current_ag_p[prod_id]['reservasPorFecha']:
                      current_ag_p[prod_id]['reservasPorFecha'][fecha_str] = {'fecha': fecha_str, 'totalTuristas': 0, 'turistas': []}
                 
@@ -2073,6 +2654,13 @@ class GestionLogisticaProveedorAPIView(APIView):
                     'nombre': nombre_u,
                     'identificacion': id_u,
                     'contacto': v_u.email,
+                    'envio': {
+                        'nombre': vp.venta.envio_nombre,
+                        'telefono': vp.venta.envio_telefono,
+                        'direccion': vp.venta.envio_direccion,
+                        'apto': vp.venta.envio_apto,
+                        'ciudad': vp.venta.envio_ciudad,
+                    },
                     'producto_nombre': prod_obj.nombre,
                     'cupos': vp.cantidad,
                     'monto_total': float(vp.precio_unitario * vp.cantidad),
@@ -2115,6 +2703,8 @@ class GestionAnularReservaAgenciaAPIView(APIView):
     """
 
     def post(self, request):
+        if not isinstance(request.data, dict):
+            return Response({'error': 'Formato de solicitud inválido.'}, status=status.HTTP_400_BAD_REQUEST)
         from .operaciones_pedidos import cancelar_tour
         detalle = cancelar_tour(request.data.get('id_detalle'), request.user, agencia=True)
         return Response({'mensaje': 'Reserva rechazada.', 'estado': detalle.estado})
@@ -2128,6 +2718,8 @@ class GestionAnularReservaProveedorAPIView(APIView):
     """
 
     def post(self, request):
+        if not isinstance(request.data, dict):
+            return Response({'error': 'Formato de solicitud inválido.'}, status=status.HTTP_400_BAD_REQUEST)
         from .operaciones_pedidos import cambiar_producto
         detalle = cambiar_producto(request.data.get('id_detalle'), request.user, 'Rechazado', proveedor=True)
         return Response({'mensaje': 'Estado actualizado.', 'estado': detalle.estado})
@@ -2141,6 +2733,8 @@ class GestionActualizarEstadoPedidoAPIView(APIView):
     """
 
     def post(self, request):
+        if not isinstance(request.data, dict):
+            return Response({'error': 'Formato de solicitud inválido.'}, status=status.HTTP_400_BAD_REQUEST)
         from .operaciones_pedidos import cambiar_producto
         detalle = cambiar_producto(request.data.get('id_detalle'), request.user, request.data.get('estado'), proveedor=True)
         return Response({'mensaje': 'Estado actualizado.', 'estado': detalle.estado})
@@ -2208,7 +2802,7 @@ class MisProductosTuristaView(APIView):
 
             detalles = list(
                 Detalles_Venta.objects
-                .filter(venta__usuario=user, producto__gt=0)
+                .filter(venta__usuario=user, producto__isnull=False, venta__estado_pago='Pagado')
                 .select_related('venta', 'venta__usuario')
                 .order_by('-venta__fecha')
             )
@@ -2216,7 +2810,7 @@ class MisProductosTuristaView(APIView):
             if not detalles:
                 return Response([], status=status.HTTP_200_OK)
 
-            prod_ids = list(set(d.producto for d in detalles if d.producto))
+            prod_ids = list(set(d.producto_id for d in detalles if d.producto_id))
             prods_map = {}
             img_map = {}
 
@@ -2238,8 +2832,8 @@ class MisProductosTuristaView(APIView):
                 estado = self._simular_estado(det, now)
                 hours_passed = (now - det.venta.fecha).total_seconds() / 3600 if (det.venta and det.venta.fecha) else 0
 
-                prod = prods_map.get(det.producto)
-                portada = img_map.get(det.producto, None)
+                prod = prods_map.get(det.producto_id)
+                portada = img_map.get(det.producto_id, None)
 
                 next_state, hours_remaining = self._next_state_info(estado, hours_passed)
 
@@ -2252,7 +2846,7 @@ class MisProductosTuristaView(APIView):
                 result.append({
                     'id_detalle':       det.id,
                     'id_transaccion':   f'TRX-{det.venta.id}' if det.venta else 'TRX-0',
-                    'producto_id':      det.producto,
+                    'producto_id':      det.producto_id,
                     'producto_nombre':  prod.nombre if prod else '—',
                     'producto_imagen':  portada,
                     'cantidad':         cant,
@@ -2260,7 +2854,14 @@ class MisProductosTuristaView(APIView):
                     'precio_total':     str(round(p_unit * cant, 2)),
                     'estado':           estado,
                     'estado_idx':       progress_idx,
-                    'fecha_pedido':     det.venta.fecha.isoformat() if (det.venta and det.venta.fecha) else '',
+                    'fecha_pedido':     timezone.localtime(det.venta.fecha).isoformat() if (det.venta and det.venta.fecha) else '',
+                    'envio': {
+                        'nombre': det.venta.envio_nombre if det.venta else '',
+                        'telefono': det.venta.envio_telefono if det.venta else '',
+                        'direccion': det.venta.envio_direccion if det.venta else '',
+                        'apto': det.venta.envio_apto if det.venta else '',
+                        'ciudad': det.venta.envio_ciudad if det.venta else '',
+                    },
                     'horas_transcurridas': round(hours_passed, 1),
                     'proximo_estado':      next_state,
                     'horas_para_proximo':  hours_remaining,
@@ -2283,6 +2884,8 @@ class SolicitarDevolucionAPIView(APIView):
     """
 
     def post(self, request):
+        if not isinstance(request.data, dict):
+            return Response({'error': 'Formato de solicitud inválido.'}, status=status.HTTP_400_BAD_REQUEST)
         from .operaciones_pedidos import cambiar_producto
         detalle = cambiar_producto(request.data.get('id_detalle'), request.user, 'Devuelto', proveedor=False)
         return Response({'mensaje': 'Estado actualizado.', 'estado': detalle.estado})
@@ -2296,6 +2899,8 @@ class CancelarPedidoTuristaAPIView(APIView):
     """
 
     def post(self, request):
+        if not isinstance(request.data, dict):
+            return Response({'error': 'Formato de solicitud inválido.'}, status=status.HTTP_400_BAD_REQUEST)
         from .operaciones_pedidos import cambiar_producto
         detalle = cambiar_producto(request.data.get('id_detalle'), request.user, 'Cancelado', proveedor=False)
         return Response({'mensaje': 'Estado actualizado.', 'estado': detalle.estado})
@@ -2309,16 +2914,36 @@ class GestionAnularSalidaAgenciaAPIView(APIView):
     """
 
     def post(self, request):
+        if not isinstance(request.data, dict):
+            return Response({'error': 'Formato de solicitud inválido.'}, status=status.HTTP_400_BAD_REQUEST)
+        from .compras import entero_positivo
         from .operaciones_pedidos import cancelar_tour
-        from rest_framework.exceptions import ValidationError
-        from datetime import date
+
+        raw_fecha = request.data.get('fecha', '')
         try:
-            fecha = date.fromisoformat(request.data.get('fecha', ''))
+            if not isinstance(raw_fecha, str):
+                raise ValueError
+            fecha = date.fromisoformat(raw_fecha.strip())
         except (ValueError, TypeError):
             raise ValidationError({'error': 'Fecha inválida.'})
-        paquete = get_object_or_404(PaqueteTuristico, pk=request.data.get('paquete_id'), agencia_id=request.user.pk)
-        ventas = ReservaFecha.objects.filter(paquete=paquete, fecha=fecha).values_list('venta_id', flat=True)
-        detalles = list(Detalles_Venta.objects.filter(venta_id__in=ventas, paquete=paquete.pk, estado='Confirmado').select_related('venta'))
+        if fecha < timezone.localdate():
+            raise ValidationError({'error': 'La reserva ya finalizó.'})
+
+        paquete_id = entero_positivo(request.data.get('paquete_id'), 2147483647)
+        paquete = get_object_or_404(PaqueteTuristico, pk=paquete_id, agencia_id=request.user.pk)
+        ventas = ReservaFecha.objects.filter(
+            paquete=paquete,
+            fecha=fecha,
+            venta__estado_pago__in=('Pagado', 'Simulado'),
+        ).values_list('venta_id', flat=True)
+        detalles = list(
+            Detalles_Venta.objects.filter(
+                venta_id__in=ventas,
+                paquete=paquete.pk,
+                estado='Confirmado',
+                venta__estado_pago__in=('Pagado', 'Simulado'),
+            ).select_related('venta')
+        )
         with transaction.atomic():
             for ident in sorted({request.user.pk} | {d.venta.usuario_id for d in detalles}):
                 Usuario.objects.select_for_update().get(pk=ident)

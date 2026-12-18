@@ -4,10 +4,31 @@ env/
 .env
 .DS_Store
 Thumbs.db
-__pycache__
+__pycache__/
+*.py[cod]
+*$py.class
 db.sqlite3
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
 
 .env.*
 !.env.example
 frontend_project/dist/
 frontend_project/node_modules/
+
+# Artefactos temporales, pruebas ad-hoc y respaldos/purga
+scratch/
+temp_views_*.py
+output.txt
+backups/
+*.dump
+*.sql
+*replacements*.txt
+*.pem
+*.key
+.pytest_cache/
+.coverage
+htmlcov/
+staticfiles/

@@ -1,0 +1,44 @@
+# Handoff Report — `explorer_m1_settings_docker` (`M1_infra_secrets` / `P0-12`)
+
+## Observation
+- `amazoniaviva/settings.py:89` defines `DEFAULT_FILE_STORAGE = 'cloudinary_storage.storage.MediaCloudinaryStorage'` and `amazoniaviva/settings.py:220` defines `STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'`, without any `STORAGES` dictionary (`requirements.txt:9` pins `Django==6.0.2`).
+- `amazoniaviva/settings.py:74-76` lists `'cloudinary_storage'` **before** `'django.contrib.staticfiles'` in `INSTALLED_APPS`, while `requirements.txt:10` pins `django-cloudinary-storage==0.3.0`.
+- `amazoniaviva/settings.py:82-87` configures `cloudinary.config(...)` with `default=''` for `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, and does **not** define `CLOUDINARY_STORAGE`.
+- `autenticacion/models.py` (`lines 5, 31-32, 52-53, 64-65, 366, 392, 488`) uses `cloudinary.models.CloudinaryField` for all image fields; `grep` confirms zero `FileField`/`ImageField` model fields or `default_storage` usages across `autenticacion/` and `amazoniaviva/`.
+- `amazoniaviva/settings.py:39-42` sets `SECRET_KEY = config('SECRET_KEY')` with no default and raises `ValueError` if `not DEBUG and len(SECRET_KEY) < 50`. `DEBUG` defaults to `False` (`line 40`).
+- `amazoniaviva/settings.py:116,122` sets `SECURE_SSL_REDIRECT = not DEBUG` and `SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')`.
+- `amazoniaviva/settings.py:59` parses `ALLOWED_HOSTS` (default `'localhost,127.0.0.1,api.adsoproject.dev'`).
+- `.github/workflows/deploy.yml:47-52, 128-135` runs CI checks without `CLOUDINARY_*` env vars and builds `./amazoniaviva/Dockerfile` without build args or `.env`.
+- `amazoniaviva/Dockerfile:1-17` uses `python:3.12-slim`, runs as `root`, does not run `collectstatic`, has no `HEALTHCHECK`, and starts `CMD ["gunicorn", "--bind", "0.0.0.0:8000", "amazoniaviva.wsgi:application"]` (1 worker, 30s default timeout, no access/error log flags) inside a `1G` memory limit (`docker-compose.yml:30-35`).
+- `amazoniaviva/urls.py:21-26` exposes `admin/`, `api/`, `api/schema/`, `api/docs/` (no `/health/` route).
+- Local environment check: `/usr/bin/python3` has no `django` installed and `docker` is not available in this sandbox, so `django-cloudinary-storage==0.3.0` and Django 6.0.2 behaviors were verified via repository inspection and official/upstream documentation searches.
+
+## Logic Chain
+1. Because Django 5.1+ (including `Django==6.0.2`) removed `DEFAULT_FILE_STORAGE` and `STATICFILES_STORAGE` in favor of `STORAGES`, `amazoniaviva/settings.py:89,220` are currently ignored—meaning WhiteNoise `CompressedManifestStaticFilesStorage` is inactive and `default` falls back to `FileSystemStorage`.
+2. Simply migrating to `STORAGES` and deleting `STATICFILES_STORAGE` while leaving `'cloudinary_storage'` before `'django.contrib.staticfiles'` (`settings.py:74-75`) causes `python manage.py collectstatic` to invoke `django-cloudinary-storage==0.3.0`'s overridden `collectstatic` command, which inspects `settings.STATICFILES_STORAGE` directly and crashes with `AttributeError`. Since static assets are served by WhiteNoise (not Cloudinary), moving `'django.contrib.staticfiles'` before `'cloudinary_storage'` makes Django's native `collectstatic` run using `STORAGES['staticfiles']`.
+3. Defining `CLOUDINARY_STORAGE` alongside `cloudinary.config(...)` and gating `STORAGES['default']['BACKEND']` on `_CLOUDINARY_CONFIGURED = all([CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET])` (using `MediaCloudinaryStorage` when configured and `FileSystemStorage` otherwise) prevents `ImproperlyConfigured` when `default_storage` is touched in CI (`deploy.yml:47-52`), `docker build`, or local tests without Cloudinary credentials, while keeping production Cloudinary storage active when `.env` supplies credentials.
+4. During `docker build`, `collectstatic --noinput` fails with `decouple.UndefinedValueError` unless `SECRET_KEY` is provided. Passing an ephemeral inline `SECRET_KEY` (>= 50 chars) on the single `RUN SECRET_KEY=... python manage.py collectstatic --noinput` line avoids baking `ENV SECRET_KEY` or `ENV DEBUG=True` into the image and keeps `settings.py` production guards intact.
+5. In `amazoniaviva/Dockerfile`, creating system user/group `appuser` (`groupadd`/`useradd`), pre-creating `/app/staticfiles`, using `COPY --chown=appuser:appuser . .`, and switching to `USER appuser` before `collectstatic` guarantees non-root execution with write-free runtime and proper staticfile ownership.
+6. Configuring Gunicorn with `--workers 3 --timeout 120 --max-requests 1000 --max-requests-jitter 100 --access-logfile - --error-logfile -` fits comfortably inside `docker-compose.yml`'s `1G` limit while supporting concurrent requests and slow PDF/Excel/ZIP exports.
+7. Because `SECURE_SSL_REDIRECT = True` when `DEBUG=False`, a `HEALTHCHECK` probing plain HTTP without `X-Forwarded-Proto: https` gets a `301` redirect to `https://127.0.0.1:8000/...` and fails. Probing `http://127.0.0.1:8000/admin/login/` via Python stdlib `urllib.request` (since `curl` is absent in `python:3.12-slim`) with `X-Forwarded-Proto: https` and a `Host` extracted from `ALLOWED_HOSTS` avoids DB queries, avoids OpenAPI schema generation overhead (`/api/schema/`), requires zero `urls.py` changes, and verifies `staticfiles.json` manifest integrity.
+
+## Caveats
+- Django (`python3 -m pip` / virtualenv) and Docker daemon are not installed in this exploration sandbox, so `collectstatic`, `check --deploy`, and `docker build` could not be executed locally; exact behavior of `django-cloudinary-storage==0.3.0` was corroborated against upstream behavior and documentation, and must be verified in CI / Docker build after implementation.
+- If a dedicated JSON `/health/` endpoint is preferred over `/admin/login/` (e.g., to avoid rendering Django admin HTML), that would require adding a minimal view in `amazoniaviva/urls.py` plus a unit test; `/admin/login/` is recommended as zero-API-surface and already validates `CompressedManifestStaticFilesStorage`.
+- `.dockerignore` (handled in `P0-11`) should also include `staticfiles/` so local `collectstatic` artifacts never pollute the Docker build context.
+
+## Conclusion
+Migrate `amazoniaviva/settings.py` to `STORAGES` (`default`: conditional `MediaCloudinaryStorage` / `FileSystemStorage`, `staticfiles`: `whitenoise.storage.CompressedManifestStaticFilesStorage`), define `CLOUDINARY_STORAGE`, move `'django.contrib.staticfiles'` before `'cloudinary_storage'` in `INSTALLED_APPS`, remove `DEFAULT_FILE_STORAGE` and `STATICFILES_STORAGE`, and upgrade `amazoniaviva/Dockerfile` with non-root `appuser`, ephemeral-secret `RUN collectstatic --noinput`, 3-worker Gunicorn (`--timeout 120`), and Python `urllib.request` `HEALTHCHECK` against `/admin/login/` with `X-Forwarded-Proto: https`. Full `before → after` code is in `/home/patrick/Documentos/Proyectos/Amazonia-Viva/.agents/teamwork/explorer_m1_settings_docker/analysis.md`.
+
+## Verification Method
+After applying the changes in `M1_infra_secrets`, verify independently with:
+1. Django checks & tests without Cloudinary env vars (simulating CI `deploy.yml`):
+   - `SECRET_KEY=ci-only-placeholder-key-with-more-than-fifty-characters-for-tests DEBUG=true python manage.py check`
+   - `SECRET_KEY=ci-only-placeholder-key-with-more-than-fifty-characters-for-tests DEBUG=false python manage.py check --deploy --tag security --fail-level WARNING`
+   - `SECRET_KEY=ci-only-placeholder-key-with-more-than-fifty-characters-for-tests DEBUG=true python manage.py test autenticacion --noinput`
+   - `SECRET_KEY=ci-only-placeholder-key-with-more-than-fifty-characters-for-tests DEBUG=false python manage.py collectstatic --noinput` (confirming `staticfiles/staticfiles.json` is generated without `AttributeError` or `ImproperlyConfigured`).
+2. Docker build & runtime checks:
+   - `docker build -f amazoniaviva/Dockerfile -t amazoniaviva-backend:test .` (must succeed with zero `.env` / build-args).
+   - `docker inspect --format '{{.Config.User}} {{.Config.Env}}' amazoniaviva-backend:test` (must confirm `appuser` and absence of `SECRET_KEY` or `DEBUG=True` in image `Env`).
+   - Boot container with `DEBUG=false` and a valid 50+ char `SECRET_KEY` and verify `docker inspect --format '{{.State.Health.Status}}' <container>` transitions to `healthy`, `docker exec <container> id` shows non-root `appuser`, and `GET /static/admin/css/base.css` (or hashed path from `staticfiles.json`) serves `200` via WhiteNoise.
+3. **Invalidation conditions:** Any `AttributeError: 'Settings' object has no attribute 'STATICFILES_STORAGE'`, `ImproperlyConfigured` from `cloudinary_storage`, `301` redirect in `HEALTHCHECK`, or `SECRET_KEY` present in `docker inspect` `Env` invalidates the implementation.

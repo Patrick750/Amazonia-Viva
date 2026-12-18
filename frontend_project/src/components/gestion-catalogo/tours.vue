@@ -111,16 +111,20 @@
                 </span>
                 
                 <div class="flex items-center gap-4">
-                    <div class="w-20 h-20 rounded-2xl overflow-hidden border border-white/10 shadow-2xl bg-white/5 flex-shrink-0 cursor-pointer group-hover:scale-105 transition-transform" @click="emit('verDetalles', tour)">
+                    <button type="button" :aria-label="`Ver detalles de ${tour.nombre}`" class="w-20 h-20 rounded-2xl overflow-hidden border border-white/10 shadow-2xl bg-white/5 flex-shrink-0 cursor-pointer group-hover:scale-105 transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400" @click="emit('verDetalles', tour)">
                         <template v-if="tour.imagen_paquete && tour.imagen_paquete.length > 0">
                             <img :src="tour.imagen_paquete.find(i => i.es_portada)?.url || tour.imagen_paquete[0].url" :alt="tour.nombre" class="w-full h-full object-cover" />
                         </template>
                         <div v-else class="w-full h-full flex items-center justify-center">
                             <svg class="w-8 h-8 text-white/10" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
                         </div>
-                    </div>
+                    </button>
                     <div class="flex-1 min-w-0">
-                        <h3 class="font-black text-white text-base leading-tight hover:text-emerald-400 transition-colors line-clamp-2 cursor-pointer mb-2" @click="emit('verDetalles', tour)">{{ tour.nombre }}</h3>
+                        <h3 class="font-black text-white text-base leading-tight mb-2">
+                            <button type="button" @click="emit('verDetalles', tour)" class="text-left hover:text-emerald-400 transition-colors line-clamp-2 cursor-pointer focus-visible:outline-none focus-visible:underline">
+                                {{ tour.nombre }}
+                            </button>
+                        </h3>
                         <div class="flex items-center gap-1.5 text-[10px] text-white/30 font-bold uppercase tracking-widest italic">
                             <svg class="w-3.5 h-3.5 text-emerald-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path><circle cx="12" cy="10" r="3"></circle></svg>
                             <span class="truncate">{{ tour.ubicacion }}</span>
@@ -144,11 +148,11 @@
                 </div>
                 
                 <div class="flex gap-3 mt-2">
-                    <button @click="emit('editar', tour)" class="flex-1 flex items-center justify-center gap-2 px-4 py-3 bg-white/5 border border-white/5 text-white/60 rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-white/10 hover:text-white transition-all active:scale-95">
+                    <button type="button" @click="emit('editar', tour)" class="flex-1 flex items-center justify-center gap-2 px-4 py-3 bg-white/5 border border-white/5 text-white/60 rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-white/10 hover:text-white transition-all active:scale-95">
                         <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
                         Editar
                     </button>
-                    <button @click="deleteTour(tour.id)" class="flex-1 flex items-center justify-center gap-2 px-4 py-3 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-rose-500 hover:text-white transition-all active:scale-95">
+                    <button type="button" @click="deleteTour(tour.id)" class="flex-1 flex items-center justify-center gap-2 px-4 py-3 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-rose-500 hover:text-white transition-all active:scale-95">
                         <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
                         Borrar
                     </button>
@@ -201,8 +205,10 @@
                                     ></span>
                                 </div>
                                 <div class="min-w-0">
-                                    <h3 class="font-black text-white text-sm hover:text-emerald-400 transition-colors cursor-pointer line-clamp-1 mb-1" @click="emit('verDetalles', tour)">
-                                        {{ tour.nombre }}
+                                    <h3 class="font-black text-white text-sm line-clamp-1 mb-1">
+                                        <button type="button" @click="emit('verDetalles', tour)" class="text-left max-w-full truncate hover:text-emerald-400 transition-colors cursor-pointer focus-visible:outline-none focus-visible:underline">
+                                            {{ tour.nombre }}
+                                        </button>
                                     </h3>
                                     <div class="flex items-center gap-2">
                                         <span class="text-[9px] font-black text-emerald-500 bg-emerald-500/10 px-2 py-0.5 rounded uppercase tracking-widest">
@@ -262,10 +268,10 @@
                         <!-- Columna: Acciones -->
                         <td class="px-4 py-4 text-center">
                             <div class="flex items-center justify-center gap-3">
-                                <button @click="emit('editar', tour)" class="w-10 h-10 rounded-2xl bg-white/5 border border-white/10 text-white/40 hover:text-emerald-400 hover:bg-emerald-500/10 hover:border-emerald-500/30 transition-all flex items-center justify-center group/btn" title="Editar">
+                                <button type="button" aria-label="Editar tour" @click="emit('editar', tour)" class="w-10 h-10 rounded-2xl bg-white/5 border border-white/10 text-white/40 hover:text-emerald-400 hover:bg-emerald-500/10 hover:border-emerald-500/30 transition-all flex items-center justify-center group/btn" title="Editar">
                                     <svg class="w-4 h-4 group-hover/btn:scale-110 transition-transform" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
                                 </button>
-                                <button @click="deleteTour(tour.id)" class="w-10 h-10 rounded-2xl bg-white/5 border border-white/10 text-white/40 hover:text-rose-400 hover:bg-rose-500/10 hover:border-rose-500/30 transition-all flex items-center justify-center group/btn" title="Eliminar">
+                                <button type="button" aria-label="Eliminar tour" @click="deleteTour(tour.id)" class="w-10 h-10 rounded-2xl bg-white/5 border border-white/10 text-white/40 hover:text-rose-400 hover:bg-rose-500/10 hover:border-rose-500/30 transition-all flex items-center justify-center group/btn" title="Eliminar">
                                     <svg class="w-4 h-4 group-hover/btn:scale-110 transition-transform" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
                                 </button>
                             </div>

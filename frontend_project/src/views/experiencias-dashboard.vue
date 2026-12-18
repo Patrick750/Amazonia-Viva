@@ -1,10 +1,15 @@
 <script setup>
 import { ref, onMounted, computed } from 'vue';
 import axios from '@/api/axios';
+import { useNotificacion } from '@/composables/useNotificacion';
+
+const { mostrarNotificacion } = useNotificacion();
 
 const metrics = ref({ total: 0, completadas: 0, pendientes: 0 });
 const registro = ref([]);
 const isLoading = ref(true);
+const errorCarga = ref('');
+const errorSubida = ref('');
 const isUploading = ref(false);
 const selectedDetalle = ref(null);
 const fileInput = ref(null);
@@ -19,23 +24,25 @@ const dateFilter = ref('');
 
 const fetchData = async () => {
     isLoading.value = true;
+    errorCarga.value = '';
     try {
         const { data } = await axios.get('api/experiencias/dashboard/');
-        metrics.value = data.metrics;
-        registro.value = data.registro;
+        metrics.value = data?.metrics || { total: 0, completadas: 0, pendientes: 0 };
+        registro.value = Array.isArray(data?.registro) ? data.registro : [];
     } catch (error) {
         console.error('Error fetching dashboard data:', error);
+        errorCarga.value = error.response?.data?.error || error.response?.data?.detail || 'No pudimos cargar tus experiencias. Intenta nuevamente.';
     } finally {
         isLoading.value = false;
     }
 };
 
 const filteredRegistro = computed(() => {
+    const query = searchQuery.value.toLowerCase();
     return registro.value.filter(g => {
-        const query = searchQuery.value.toLowerCase();
-        const matchesPackage = g.tour.toLowerCase().includes(query);
-        const matchesTourist = g.turistas.some(t => t.nombre.toLowerCase().includes(query));
-        
+        const matchesPackage = (g.tour || '').toLowerCase().includes(query);
+        const matchesTourist = Array.isArray(g.turistas) && g.turistas.some(t => (t.nombre || '').toLowerCase().includes(query));
+
         const matchesSearch = matchesPackage || matchesTourist;
         const matchesDate = !dateFilter.value || g.fecha === dateFilter.value;
         return matchesSearch && matchesDate;
@@ -43,12 +50,14 @@ const filteredRegistro = computed(() => {
 });
 
 const verTuristas = (tour) => {
+    errorSubida.value = '';
     selectedTour.value = tour;
     mostrarModalTuristas.value = true;
 };
 
 const openUpload = (tour) => {
     // Usamos el ID del líder del grupo para asociar las fotos
+    errorSubida.value = '';
     selectedDetalle.value = { id: tour.leader_id };
     fileInput.value.click();
 };
@@ -58,8 +67,9 @@ const handleFileUpload = async (event) => {
     if (!files || files.length === 0 || !selectedDetalle.value) return;
 
     isUploading.value = true;
+    errorSubida.value = '';
     uploadProgress.value = 0;
-    
+
     try {
         totalFilesCount.value = files.length;
         currentFileIndex.value = 1;
@@ -82,12 +92,13 @@ const handleFileUpload = async (event) => {
                     }
                 }
             });
-            
+
             // Al terminar la petición, el archivo está completamente procesado (100% de su porción)
             uploadProgress.value = Math.round(((i + 1) / totalFilesCount.value) * 100);
         }
 
         await fetchData();
+        mostrarNotificacion('Evidencias subidas correctamente.', 'exito');
         // Si el modal está abierto, actualizar el selectedTour para reflejar las nuevas fotos
         if (mostrarModalTuristas.value && selectedTour.value) {
             const updated = registro.value.find(g => g.id === selectedTour.value.id);
@@ -95,6 +106,9 @@ const handleFileUpload = async (event) => {
         }
     } catch (error) {
         console.error('Error uploading evidence:', error);
+        const msg = error.response?.data?.error || error.response?.data?.detail || error.response?.data?.imagenes?.[0] || 'No se pudo subir la evidencia fotográfica.';
+        errorSubida.value = msg;
+        mostrarNotificacion(msg, 'error');
     } finally {
         isUploading.value = false;
         uploadProgress.value = 0;
@@ -192,154 +206,180 @@ onMounted(() => {
             </div>
 
             <!-- Botón Limpiar -->
-            <button v-if="searchQuery || dateFilter" @click="searchQuery = ''; dateFilter = ''" class="flex items-center justify-center gap-2 text-[10px] font-black uppercase tracking-widest text-rose-500 hover:text-rose-400 transition-colors p-3 lg:justify-start">
+            <button v-if="searchQuery || dateFilter" type="button" @click="searchQuery = ''; dateFilter = ''" class="flex items-center justify-center gap-2 text-[10px] font-black uppercase tracking-widest text-rose-500 hover:text-rose-400 transition-colors p-3 lg:justify-start">
               Limpiar Filtros
               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
             </button>
           </div>
         </div>
 
-        <!-- LISTADO PARA MÓVIL (Cards) -->
-        <div class="block md:hidden p-6 space-y-4">
-          <div v-if="filteredRegistro.length === 0" class="py-20 text-center">
-            <p class="text-gray-500 font-bold italic">No se encontraron tours con los filtros aplicados</p>
-          </div>
-          <div v-for="g in filteredRegistro" :key="g.id" class="bg-black/20 border border-white/5 p-6 rounded-2xl relative group">
-            <div class="flex justify-between items-start mb-4">
-              <h3 class="font-bold text-lg leading-tight">{{ g.tour }}</h3>
-              <span v-if="g.estado === 'Realizado'" class="px-2 py-0.5 bg-emerald-500/10 text-emerald-400 text-[8px] font-black uppercase tracking-widest rounded-full border border-emerald-500/20">
-                Realizado
-              </span>
-              <span v-else-if="g.estado === 'Confirmado'" class="px-2 py-0.5 bg-blue-500/10 text-blue-400 text-[8px] font-black uppercase tracking-widest rounded-full border border-blue-500/20">
-                Confirmado
-              </span>
-            </div>
-            
-            <div class="grid grid-cols-2 gap-4 mb-6">
-              <div class="space-y-1">
-                <p class="text-[8px] font-black uppercase tracking-widest text-gray-500">Fecha</p>
-                <div class="flex items-center gap-1.5 text-xs text-gray-300">
-                  <svg class="w-3.5 h-3.5 text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-                  {{ g.fecha }}
-                </div>
-              </div>
-              <div class="space-y-1">
-                <p class="text-[8px] font-black uppercase tracking-widest text-gray-500">Pasajeros</p>
-                <div class="flex items-center gap-1.5 text-xs text-gray-300 font-bold">
-                   {{ g.personas }} Pax
-                </div>
-              </div>
-            </div>
-
-            <div class="flex items-center justify-between pt-4 border-t border-white/5">
-              <div class="flex items-center gap-2">
-                <span v-if="g.evidencias_count > 0" class="text-[10px] font-black text-emerald-400 flex items-center gap-1">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-                  {{ g.evidencias_count }}
-                </span>
-                <span v-else class="text-[10px] font-black text-gray-600">0 fotos</span>
-              </div>
-              <div class="flex gap-2">
-                <button @click="verTuristas(g)" class="p-3 bg-white/5 rounded-xl border border-white/10 text-emerald-400">
-                  <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
-                </button>
-                <button v-if="g.estado === 'Realizado'" @click="openUpload(g)" class="px-4 py-2 bg-emerald-500 text-black rounded-xl text-[10px] font-black uppercase tracking-widest">
-                  Subir
-                </button>
-              </div>
-            </div>
-          </div>
+        <div v-if="isLoading" class="px-8 py-16 text-center space-y-3">
+          <div class="w-8 h-8 mx-auto rounded-full border-2 border-emerald-500/30 border-t-emerald-400 animate-spin"></div>
+          <p class="text-xs font-bold uppercase tracking-widest text-gray-400">Cargando experiencias...</p>
         </div>
 
-        <!-- TABLA PARA ESCRITORIO -->
-        <div class="hidden md:block overflow-x-auto">
-          <table class="w-full">
-            <thead class="bg-black/20">
-              <tr>
-                <th class="px-8 py-4 text-left text-[10px] font-black uppercase tracking-[0.2em] text-gray-500">Paquete Turístico</th>
-                <th class="px-8 py-4 text-left text-[10px] font-black uppercase tracking-[0.2em] text-gray-500">Fecha Salida</th>
-                <th class="px-8 py-4 text-center text-[10px] font-black uppercase tracking-[0.2em] text-gray-500">Pax Total</th>
-                <th class="px-8 py-4 text-left text-[10px] font-black uppercase tracking-[0.2em] text-gray-500">Estado</th>
-                <th class="px-8 py-4 text-left text-[10px] font-black uppercase tracking-[0.2em] text-gray-500">Evidencias</th>
-                <th class="px-8 py-4 text-right text-[10px] font-black uppercase tracking-[0.2em] text-gray-500">Acciones</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-[#1e362a]">
-              <tr v-for="g in filteredRegistro" :key="g.id" class="hover:bg-white/5 transition-colors group">
-                <td class="px-8 py-6 font-bold truncate max-w-[250px]">{{ g.tour }}</td>
-                <td class="px-8 py-6 text-sm text-gray-300">
-                  <div class="flex items-center gap-2">
-                    <svg class="w-4 h-4 text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+        <div v-else-if="errorCarga" role="alert" class="px-8 py-16 text-center space-y-4">
+          <p class="text-sm font-bold text-rose-400">{{ errorCarga }}</p>
+          <button type="button" @click="fetchData" class="px-5 py-2.5 rounded-xl bg-emerald-500 text-black text-xs font-black uppercase tracking-widest hover:bg-emerald-400 transition-colors">
+            Reintentar
+          </button>
+        </div>
+
+        <template v-else>
+          <!-- LISTADO PARA MÓVIL (Cards) -->
+          <div class="block md:hidden p-6 space-y-4">
+            <div v-if="filteredRegistro.length === 0" class="py-20 text-center">
+              <p class="text-gray-500 font-bold italic">No se encontraron tours con los filtros aplicados</p>
+            </div>
+            <div v-for="g in filteredRegistro" :key="g.id" class="bg-black/20 border border-white/5 p-6 rounded-2xl relative group">
+              <div class="flex justify-between items-start mb-4">
+                <h3 class="font-bold text-lg leading-tight">{{ g.tour }}</h3>
+                <span v-if="g.estado === 'Realizado'" class="px-2 py-0.5 bg-emerald-500/10 text-emerald-400 text-[8px] font-black uppercase tracking-widest rounded-full border border-emerald-500/20">
+                  Realizado
+                </span>
+                <span v-else-if="g.estado === 'Confirmado'" class="px-2 py-0.5 bg-blue-500/10 text-blue-400 text-[8px] font-black uppercase tracking-widest rounded-full border border-blue-500/20">
+                  Confirmado
+                </span>
+              </div>
+
+              <div class="grid grid-cols-2 gap-4 mb-6">
+                <div class="space-y-1">
+                  <p class="text-[8px] font-black uppercase tracking-widest text-gray-500">Fecha</p>
+                  <div class="flex items-center gap-1.5 text-xs text-gray-300">
+                    <svg class="w-3.5 h-3.5 text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
                     {{ g.fecha }}
                   </div>
-                </td>
-                <td class="px-8 py-6 text-center text-sm font-bold text-gray-300">
-                  {{ g.personas }} personas
-                </td>
-                <td class="px-8 py-6">
-                  <span v-if="g.estado === 'Realizado'" class="px-3 py-1 bg-emerald-500/10 text-emerald-400 text-[10px] font-black uppercase tracking-widest rounded-full border border-emerald-500/20">
-                    Realizado
-                  </span>
-                  <span v-else-if="g.estado === 'Confirmado'" class="px-3 py-1 bg-blue-500/10 text-blue-400 text-[10px] font-black uppercase tracking-widest rounded-full border border-blue-500/20">
-                    Confirmado
-                  </span>
-                </td>
-                <td class="px-8 py-6">
-                  <div v-if="g.evidencias_count > 0" class="flex items-center gap-2 text-emerald-400">
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-                    <span class="text-xs font-black">{{ g.evidencias_count }} fotos</span>
+                </div>
+                <div class="space-y-1">
+                  <p class="text-[8px] font-black uppercase tracking-widest text-gray-500">Pasajeros</p>
+                  <div class="flex items-center gap-1.5 text-xs text-gray-300 font-bold">
+                     {{ g.personas }} Pax
                   </div>
-                  <span v-else class="text-xs text-gray-600 font-bold uppercase tracking-widest">Sin fotos</span>
-                </td>
-                <td class="px-8 py-6 text-right">
-                  <div class="flex justify-end gap-3 translate-x-2 group-hover:translate-x-0 transition-transform opacity-0 group-hover:opacity-100 duration-300">
-                    <button @click="verTuristas(g)" class="flex items-center gap-2 px-4 py-2 bg-white/5 border border-white/10 hover:border-emerald-500/40 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all">
-                      <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
-                      Ver Detalles
-                    </button>
-                    <button v-if="g.estado === 'Realizado'" @click="openUpload(g)" class="flex items-center gap-2 px-4 py-2 bg-emerald-500 text-black hover:bg-emerald-400 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all shadow-[0_4px_15px_rgba(0,209,139,0.3)]">
-                      <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
-                      Subir fotos
-                    </button>
-                  </div>
-                </td>
-              </tr>
-              <tr v-if="filteredRegistro.length === 0">
-                <td colspan="6" class="py-20 text-center text-gray-600 font-bold italic">
-                  No se encontraron resultados que coincidan con los filtros.
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+                </div>
+              </div>
+
+              <div class="flex items-center justify-between pt-4 border-t border-white/5">
+                <div class="flex items-center gap-2">
+                  <span v-if="g.evidencias_count > 0" class="text-[10px] font-black text-emerald-400 flex items-center gap-1">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+                    {{ g.evidencias_count }}
+                  </span>
+                  <span v-else class="text-[10px] font-black text-gray-600">0 fotos</span>
+                </div>
+                <div class="flex gap-2">
+                  <button type="button" aria-label="Ver detalles de la experiencia" @click="verTuristas(g)" class="p-3 bg-white/5 rounded-xl border border-white/10 text-emerald-400">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+                  </button>
+                  <button v-if="g.estado === 'Realizado'" type="button" @click="openUpload(g)" class="px-4 py-2 bg-emerald-500 text-black rounded-xl text-[10px] font-black uppercase tracking-widest">
+                    Subir
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TABLA PARA ESCRITORIO -->
+          <div class="hidden md:block overflow-x-auto">
+            <table class="w-full">
+              <thead class="bg-black/20">
+                <tr>
+                  <th class="px-8 py-4 text-left text-[10px] font-black uppercase tracking-[0.2em] text-gray-500">Paquete Turístico</th>
+                  <th class="px-8 py-4 text-left text-[10px] font-black uppercase tracking-[0.2em] text-gray-500">Fecha Salida</th>
+                  <th class="px-8 py-4 text-center text-[10px] font-black uppercase tracking-[0.2em] text-gray-500">Pax Total</th>
+                  <th class="px-8 py-4 text-left text-[10px] font-black uppercase tracking-[0.2em] text-gray-500">Estado</th>
+                  <th class="px-8 py-4 text-left text-[10px] font-black uppercase tracking-[0.2em] text-gray-500">Evidencias</th>
+                  <th class="px-8 py-4 text-right text-[10px] font-black uppercase tracking-[0.2em] text-gray-500">Acciones</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-[#1e362a]">
+                <tr v-for="g in filteredRegistro" :key="g.id" class="hover:bg-white/5 transition-colors group">
+                  <td class="px-8 py-6 font-bold truncate max-w-[250px]">{{ g.tour }}</td>
+                  <td class="px-8 py-6 text-sm text-gray-300">
+                    <div class="flex items-center gap-2">
+                      <svg class="w-4 h-4 text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+                      {{ g.fecha }}
+                    </div>
+                  </td>
+                  <td class="px-8 py-6 text-center text-sm font-bold text-gray-300">
+                    {{ g.personas }} personas
+                  </td>
+                  <td class="px-8 py-6">
+                    <span v-if="g.estado === 'Realizado'" class="px-3 py-1 bg-emerald-500/10 text-emerald-400 text-[10px] font-black uppercase tracking-widest rounded-full border border-emerald-500/20">
+                      Realizado
+                    </span>
+                    <span v-else-if="g.estado === 'Confirmado'" class="px-3 py-1 bg-blue-500/10 text-blue-400 text-[10px] font-black uppercase tracking-widest rounded-full border border-blue-500/20">
+                      Confirmado
+                    </span>
+                  </td>
+                  <td class="px-8 py-6">
+                    <div v-if="g.evidencias_count > 0" class="flex items-center gap-2 text-emerald-400">
+                      <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+                      <span class="text-xs font-black">{{ g.evidencias_count }} fotos</span>
+                    </div>
+                    <span v-else class="text-xs text-gray-600 font-bold uppercase tracking-widest">Sin fotos</span>
+                  </td>
+                  <td class="px-8 py-6 text-right">
+                    <div class="flex justify-end gap-3">
+                      <button type="button" @click="verTuristas(g)" class="flex items-center gap-2 px-4 py-2 bg-white/5 border border-white/10 hover:border-emerald-500/40 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+                        Ver Detalles
+                      </button>
+                      <button v-if="g.estado === 'Realizado'" type="button" @click="openUpload(g)" class="flex items-center gap-2 px-4 py-2 bg-emerald-500 text-black hover:bg-emerald-400 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all shadow-[0_4px_15px_rgba(0,209,139,0.3)]">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
+                        Subir fotos
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+                <tr v-if="filteredRegistro.length === 0">
+                  <td colspan="6" class="py-20 text-center text-gray-600 font-bold italic">
+                    No se encontraron resultados que coincidan con los filtros.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
       </div>
     </div>
 
     <!-- MODAL DE LISTADO DE TURISTAS Y EVIDENCIAS -->
-    <div v-if="mostrarModalTuristas" class="fixed inset-0 z-[100] flex items-center justify-center p-4">
+    <div
+      v-if="mostrarModalTuristas"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modal-experiencia-titulo"
+      tabindex="-1"
+      @keydown.esc="mostrarModalTuristas = false"
+      class="fixed inset-0 z-[100] flex items-center justify-center p-4"
+    >
       <div class="absolute inset-0 bg-[#0a1410]/95 backdrop-blur-sm" @click="mostrarModalTuristas = false"></div>
-      
+
       <div class="relative bg-[#12221b] border border-white/10 rounded-3xl shadow-2xl w-full max-w-5xl max-h-[90vh] overflow-hidden flex flex-col animate-fade-in-up">
-        
+
         <!-- Header -->
         <div class="p-8 border-b border-white/10 flex items-center justify-between">
             <div>
-                <h3 class="text-2xl font-black text-white mb-1">Detalles de la Experiencia</h3>
+                <h3 id="modal-experiencia-titulo" class="text-2xl font-black text-white mb-1">Detalles de la Experiencia</h3>
                 <p class="text-sm text-emerald-400 font-bold uppercase tracking-widest">{{ selectedTour?.tour }} — {{ selectedTour?.fecha }}</p>
             </div>
             <div class="flex items-center gap-4">
-                <button v-if="selectedTour?.estado === 'Realizado'" @click="openUpload(selectedTour)" class="flex items-center gap-2 px-4 py-2 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 hover:bg-emerald-500/20 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all">
+                <button v-if="selectedTour?.estado === 'Realizado'" type="button" @click="openUpload(selectedTour)" class="flex items-center gap-2 px-4 py-2 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 hover:bg-emerald-500/20 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4"/></svg>
                     Añadir Foto
                 </button>
-                <button @click="mostrarModalTuristas = false" class="p-2 hover:bg-white/5 rounded-full transition-colors">
+                <button type="button" aria-label="Cerrar modal" @click="mostrarModalTuristas = false" class="p-2 hover:bg-white/5 rounded-full transition-colors">
                     <svg class="w-6 h-6 text-gray-500 hover:text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
                 </button>
             </div>
         </div>
 
+        <div v-if="errorSubida" role="alert" class="mx-8 mt-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs font-bold text-rose-300">
+            {{ errorSubida }}
+        </div>
+
         <div class="flex-1 overflow-y-auto grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-white/10">
-            
+
             <!-- Izquierda: Listado de Pasajeros -->
             <div class="p-8">
                 <h4 class="text-[10px] font-black uppercase tracking-[0.2em] text-gray-500 mb-6 flex items-center gap-2">
@@ -372,7 +412,7 @@ onMounted(() => {
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
                     Galería de Evidencias ({{ selectedTour?.imagenes.length }})
                 </h4>
-                
+
                 <div v-if="selectedTour?.imagenes.length > 0" class="grid grid-cols-2 sm:grid-cols-3 gap-3">
                     <div v-for="img in selectedTour.imagenes" :key="img.id" class="aspect-square rounded-xl overflow-hidden bg-black/40 border border-white/5 group/img relative">
                         <img :src="img.url" class="w-full h-full object-cover transition-transform duration-500 group-hover/img:scale-110" loading="lazy">
@@ -385,7 +425,7 @@ onMounted(() => {
                 <div v-else class="flex flex-col items-center justify-center py-20 bg-black/20 rounded-3xl border border-dashed border-white/10">
                     <svg class="w-12 h-12 text-gray-700 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
                     <p class="text-sm text-gray-600 font-bold uppercase tracking-widest">No hay fotos subidas</p>
-                    <button v-if="selectedTour?.estado === 'Realizado'" @click="openUpload(selectedTour)" class="mt-4 text-[10px] text-emerald-400 font-black uppercase tracking-widest hover:text-white transition-colors">
+                    <button v-if="selectedTour?.estado === 'Realizado'" type="button" @click="openUpload(selectedTour)" class="mt-4 text-[10px] text-emerald-400 font-black uppercase tracking-widest hover:text-white transition-colors">
                         Subir la primera foto
                     </button>
                 </div>

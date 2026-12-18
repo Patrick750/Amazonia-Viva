@@ -13,7 +13,7 @@ class Command(BaseCommand):
         for venta in Venta.objects.prefetch_related('detalles_venta').iterator(chunk_size=200):
             detalles = list(venta.detalles_venta.all())
             subtotal = sum((d.precio_unitario * d.cantidad for d in detalles), Decimal('0'))
-            tours = sum((d.precio_unitario * d.cantidad for d in detalles if d.paquete), Decimal('0'))
+            tours = sum((d.precio_unitario * d.cantidad for d in detalles if d.paquete_id), Decimal('0'))
             tarifa = (tours * Decimal('0.01')).quantize(Decimal('1'), rounding=ROUND_HALF_UP)
             if not detalles or venta.total not in (subtotal, subtotal + tarifa):
                 discrepancias.append(venta.pk)

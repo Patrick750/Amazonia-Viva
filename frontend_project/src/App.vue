@@ -6,7 +6,7 @@
     import Notificacion from './components/notificacion.vue';
 
     const route = useRoute();
-    const esRutaAutenticacion = computed(() => ['/auth/login', '/auth/signup'].includes(route.path));
+    const esRutaAutenticacion = computed(() => route.path.startsWith('/auth/') && route.name !== 'not_found');
 </script>
 
 <template>

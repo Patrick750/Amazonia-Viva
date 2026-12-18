@@ -9,10 +9,19 @@ class ArticuloCompraSerializer(serializers.Serializer):
     fecha_reserva = serializers.DateField(required=False, allow_null=True)
 
 
+class EnvioCompraSerializer(serializers.Serializer):
+    nombre = serializers.CharField(min_length=3, max_length=150)
+    telefono = serializers.CharField(min_length=7, max_length=30)
+    direccion = serializers.CharField(min_length=5, max_length=255)
+    apto = serializers.CharField(max_length=120, required=False, allow_blank=True, allow_null=True, default='')
+    ciudad = serializers.CharField(min_length=2, max_length=100)
+
+
 class CompraSerializer(serializers.Serializer):
     clave_operacion = serializers.UUIDField()
     items = ArticuloCompraSerializer(many=True)
     novedades_turistas = serializers.ListField(required=False)
+    envio = EnvioCompraSerializer(required=False, allow_null=True)
 
 
 class CompraRespuestaSerializer(serializers.Serializer):
@@ -32,3 +41,4 @@ class RetiroRespuestaSerializer(serializers.Serializer):
     metodo = serializers.CharField()
     estado = serializers.CharField()
     fecha_solicitud = serializers.DateTimeField()
+    estimado = serializers.CharField(required=False)

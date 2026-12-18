@@ -8,7 +8,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
-from .models import Usuario, Venta, Detalles_Venta, Productos, PaqueteTuristico, ReservaFecha, Items
+from .models import Usuario, Venta, Detalles_Venta, Productos, PaqueteTuristico, ReservaFecha, Items, Carrito
 from .serializers import calcular_cupos_disponibles
 
 
@@ -32,8 +32,59 @@ def fecha_item(paquete, raw):
     return fecha
 
 
+def normalizar_envio(raw_envio, requiere_envio):
+    vacio = {'nombre': '', 'telefono': '', 'direccion': '', 'apto': '', 'ciudad': ''}
+    if not requiere_envio:
+        return vacio
+    if not isinstance(raw_envio, dict):
+        raise ValidationError({'error': 'Se requieren los datos de envío para productos físicos.'})
+
+    def _campo(clave, min_len, max_len, etiqueta, obligatorio=True):
+        val = raw_envio.get(clave, '')
+        if val is None:
+            val = ''
+        if not isinstance(val, str):
+            raise ValidationError({'error': f'{etiqueta} inválido.'})
+        limpio = val.strip()
+        if obligatorio and len(limpio) < min_len:
+            raise ValidationError({'error': f'{etiqueta} debe tener al menos {min_len} caracteres.'})
+        if len(limpio) > max_len:
+            raise ValidationError({'error': f'{etiqueta} no puede superar {max_len} caracteres.'})
+        return limpio
+
+    return {
+        'nombre': _campo('nombre', 3, 150, 'El nombre de quien recibe'),
+        'telefono': _campo('telefono', 7, 30, 'El teléfono de contacto'),
+        'direccion': _campo('direccion', 5, 255, 'La dirección de entrega'),
+        'apto': _campo('apto', 0, 120, 'El detalle de apartamento/barrio', obligatorio=False),
+        'ciudad': _campo('ciudad', 2, 100, 'La ciudad de entrega'),
+    }
+
+
+def limpiar_carrito_por_venta(venta):
+    carrito = Carrito.objects.filter(usuario_id=venta.usuario_id, status=True).first()
+    if not carrito:
+        return
+    for detalle in venta.detalles_venta.all():
+        if detalle.producto_id:
+            item = Items.objects.filter(carrito=carrito, producto_id=detalle.producto_id).first()
+        elif detalle.paquete_id:
+            item = Items.objects.filter(carrito=carrito, paquetes_id=detalle.paquete_id).first()
+        else:
+            item = None
+        if not item:
+            continue
+        if item.cantidad <= detalle.cantidad:
+            item.delete()
+        else:
+            item.cantidad -= detalle.cantidad
+            item.save(update_fields=['cantidad'])
+
+
 @transaction.atomic
 def procesar_compra(user, data):
+    if not isinstance(data, dict):
+        raise ValidationError({'error': 'Formato de solicitud inválido.'})
     try:
         clave = UUID(str(data.get('clave_operacion')))
     except (ValueError, TypeError):
@@ -52,18 +103,42 @@ def procesar_compra(user, data):
             raise ValidationError({'error': 'No se admiten artículos duplicados en una operación.'})
         vistos.add((tipo, ident))
         normalizados.append({'tipo': tipo, 'id': ident, 'cantidad': cantidad, 'fecha_reserva': raw.get('fecha_reserva')})
-    normalizados.sort(key=lambda it: (it['tipo'], it['id']))
+    # Ordenar productos antes que paquetes para coincidir con liberar_pedido y evitar interbloqueos.
+    normalizados.sort(key=lambda it: (0 if it['tipo'] == 'producto' else 1, it['id']))
+    has_productos = any(it['tipo'] == 'producto' for it in normalizados)
+    envio = normalizar_envio(data.get('envio'), has_productos)
     novedades = data.get('novedades_turistas', [])
     if not isinstance(novedades, list) or len(json.dumps(novedades)) > 50000:
         raise ValidationError({'error': 'Datos de viajeros inválidos.'})
-    huella = hashlib.sha256(json.dumps([normalizados, novedades], sort_keys=True).encode()).hexdigest()
+    huella = hashlib.sha256(json.dumps([normalizados, novedades, envio], sort_keys=True).encode()).hexdigest()
     # Serializa reintentos del mismo comprador antes de consultar/crear la venta.
     Usuario.objects.select_for_update().get(pk=user.pk)
+    ahora = timezone.now()
+    vencidas = list(
+        Venta.objects.filter(usuario=user, estado_pago='Pendiente', vence_en__lte=ahora)
+        .order_by('pk')
+        .values_list('pk', flat=True)
+    )
+    for v_pk in vencidas:
+        liberar_pedido(v_pk)
     existente = Venta.objects.filter(usuario=user, clave_operacion=clave).first()
     if existente:
         if existente.huella_operacion != huella:
             raise ValidationError({'error': 'Esta clave ya se usó con otra compra.'})
+        if existente.estado_pago == 'Fallido':
+            raise ValidationError({'error': 'Este pedido expiró o fue cancelado. Inicia un nuevo intento de pago.'})
         return existente, False
+    pendiente_igual = Venta.objects.filter(
+        usuario=user,
+        estado_pago='Pendiente',
+        huella_operacion=huella,
+        vence_en__gt=ahora,
+    ).first()
+    if pendiente_igual:
+        raise ValidationError({
+            'error': 'Ya tienes un pedido pendiente de pago para esta compra. Complétalo o cancélalo para reintentar.',
+            'venta_id': pendiente_igual.pk,
+        })
     total_productos, total_tours = Decimal('0'), Decimal('0')
     preparados = []
     for it in normalizados:
@@ -93,22 +168,34 @@ def procesar_compra(user, data):
     if total > Decimal('9999999999.99'):
         raise ValidationError({'error': 'El total excede el límite de la operación.'})
     demo = settings.CHECKOUT_MODE == 'demo'
-    venta = Venta.objects.create(usuario=user, clave_operacion=clave, huella_operacion=huella,
-        total=total, novedades_turistas=novedades, estado='Completado' if demo else 'Pendiente',
-        estado_pago='Simulado' if demo else 'Pendiente', ambiente_pago=settings.WOMPI_ENVIRONMENT if settings.PAYMENT_PROVIDER == 'wompi' and not demo else '', vence_en=None if demo else timezone.now() + timedelta(minutes=30))
+    venta = Venta.objects.create(
+        usuario=user,
+        clave_operacion=clave,
+        huella_operacion=huella,
+        total=total,
+        novedades_turistas=novedades,
+        envio_nombre=envio['nombre'],
+        envio_telefono=envio['telefono'],
+        envio_direccion=envio['direccion'],
+        envio_apto=envio['apto'],
+        envio_ciudad=envio['ciudad'],
+        estado='Completado' if demo else 'Pendiente',
+        estado_pago='Simulado' if demo else 'Pendiente',
+        ambiente_pago=settings.WOMPI_ENVIRONMENT if settings.PAYMENT_PROVIDER == 'wompi' and not demo else '',
+        vence_en=None if demo else timezone.now() + timedelta(minutes=30),
+    )
     for it, obj, fecha in preparados:
         producto = it['tipo'] == 'producto'
-        Detalles_Venta.objects.create(venta=venta, producto=obj.pk if producto else 0,
-            paquete=0 if producto else obj.pk, cantidad=it['cantidad'], precio_unitario=obj.precio,
+        Detalles_Venta.objects.create(venta=venta, producto=obj if producto else None,
+            paquete=None if producto else obj, cantidad=it['cantidad'], precio_unitario=obj.precio,
             estado=('Pendiente de Empaque' if producto else 'Confirmado') if demo else 'Pendiente de Pago')
         if producto:
             obj.stock -= it['cantidad']
             obj.save(update_fields=['stock'])
         else:
             ReservaFecha.objects.create(venta=venta, paquete=obj, fecha=fecha, cantidad=it['cantidad'])
-        # Compras parciales: elimina únicamente los artículos adquiridos.
-        Items.objects.filter(carrito__usuario=user, carrito__status=True,
-            **({'producto_id': obj.pk} if producto else {'paquetes_id': obj.pk})).delete()
+    if demo:
+        limpiar_carrito_por_venta(venta)
     return venta, True
 
 
@@ -117,13 +204,14 @@ def liberar_pedido(venta_id):
     venta = Venta.objects.select_for_update().get(pk=venta_id)
     if venta.estado_pago != 'Pendiente':
         return False
-    for det in venta.detalles_venta.order_by('producto', 'paquete'):
-        if det.producto:
-            producto = Productos.objects.select_for_update().get(pk=det.producto)
-            producto.stock += det.cantidad
-            producto.save(update_fields=['stock'])
-        elif det.paquete:
-            PaqueteTuristico.objects.select_for_update().get(pk=det.paquete)
+    for det in venta.detalles_venta.order_by('producto_id', 'paquete_id'):
+        if det.producto_id:
+            producto = Productos.objects.select_for_update().filter(pk=det.producto_id).first()
+            if producto:
+                producto.stock += det.cantidad
+                producto.save(update_fields=['stock'])
+        elif det.paquete_id:
+            PaqueteTuristico.objects.select_for_update().filter(pk=det.paquete_id).first()
         det.estado = 'Cancelado'
         det.save(update_fields=['estado'])
     venta.reservas_fecha_venta.all().delete()

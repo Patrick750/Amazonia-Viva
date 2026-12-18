@@ -1,6 +1,7 @@
 import axios from 'axios';
 
-const baseURL = import.meta.env.VITE_API_URL || 'https://api.adsoproject.dev/';
+const runtimeApiUrl = typeof window !== 'undefined' ? window.__APP_CONFIG__?.VITE_API_URL : '';
+const baseURL = runtimeApiUrl || import.meta.env.VITE_API_URL || 'https://api.adsoproject.dev/';
 const clienteAxios = axios.create({ baseURL });
 const tokenClient = axios.create({ baseURL });
 let renovacion = null;
@@ -14,7 +15,7 @@ clienteAxios.interceptors.request.use(config => {
 clienteAxios.interceptors.response.use(response => response, async error => {
     const original = error.config;
     if (error.response?.status !== 401 || !original ||
-        /(?:login|confirmar-password|token\/refresh)\//.test(original.url || '')) {
+        /(?:login\/|confirmar-password\/|token\/refresh\/|auth\/)/.test(original.url || '')) {
         return Promise.reject(error);
     }
     const refresh = localStorage.getItem('refresh_token');
@@ -39,8 +40,12 @@ clienteAxios.interceptors.response.use(response => response, async error => {
             // La renovación inválida requiere un nuevo inicio de sesión.
         }
     }
-    ['token', 'refresh_token', 'rol'].forEach(key => localStorage.removeItem(key));
-    window.location.href = '/auth/login';
+    ['token', 'refresh_token', 'rol', 'email', 'nombre', 'apellido', 'nombre_usuario', 'nombre_empresa', 'nombre_agencia', 'foto_url'].forEach(key => localStorage.removeItem(key));
+    const rutaActual = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    const redirectParam = rutaActual && !rutaActual.startsWith('/auth/')
+        ? `?redirect=${encodeURIComponent(rutaActual)}`
+        : '';
+    window.location.href = `/auth/login${redirectParam}`;
     return Promise.reject(error);
 });
 

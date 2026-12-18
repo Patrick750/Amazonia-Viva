@@ -6,15 +6,19 @@ import VentasProveedor from '@/components/perfil/VentasProveedor.vue';
 
 const perfil     = ref({});
 const isLoading  = ref(true);
-const userRole   = ref(localStorage.getItem('rol') || 'agencia');
+const errorPerfil = ref('');
+const userRole   = ref((localStorage.getItem('rol') || 'agencia').toLowerCase());
 const isProveedor = computed(() => userRole.value === 'proveedor');
 
 const fetchPerfil = async () => {
+    isLoading.value = true;
+    errorPerfil.value = '';
     try {
         const { data } = await axios.get('api/perfil/');
         perfil.value = data;
     } catch (error) {
         console.error('Error cargando perfil:', error);
+        errorPerfil.value = error.response?.data?.error || error.response?.data?.detail || 'No pudimos cargar tu perfil operativo.';
     } finally {
         isLoading.value = false;
     }
@@ -32,6 +36,15 @@ onMounted(fetchPerfil);
         <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"/>
       </svg>
       <span class="loading-label">Sincronizando...</span>
+    </div>
+  </div>
+
+  <div v-else-if="errorPerfil" role="alert" class="loading-shell px-6 text-center">
+    <div class="loading-inner">
+      <p class="text-sm font-bold text-rose-400">{{ errorPerfil }}</p>
+      <button type="button" @click="fetchPerfil" class="px-5 py-2.5 rounded-xl bg-emerald-500 text-black text-xs font-black uppercase tracking-widest hover:bg-emerald-400 transition-colors">
+        Reintentar
+      </button>
     </div>
   </div>
 

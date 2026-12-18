@@ -1,6 +1,7 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import axios from '@/api/axios'
+import { formatearFechaHoraColombia } from '@/utils/fechaColombia'
 
 // ── STATE ──────────────────────────────────────────────────
 const orders   = ref([])
@@ -9,7 +10,6 @@ const returning = ref(null)
 const canceling = ref(null) // Para manejar el estado de carga de una cancelación específica
 const error    = ref(null)
 const activeTab = ref('todos')
-const now      = ref(Date.now())
 const searchQuery = ref('')
 const viewMode = ref('panales') // 'panales', 'filas', 'columnas'
 
@@ -34,13 +34,9 @@ const rateModal = ref({
 const ratingSubmitting = ref(false)
 const ratingStep = ref(1) // 1: stars, 2: success
 
-// Tick every minute to refresh countdowns
-let ticker = null
 onMounted(async () => {
   await fetchOrders()
-  ticker = setInterval(() => { now.value = Date.now() }, 60_000)
 })
-onBeforeUnmount(() => clearInterval(ticker))
 
 // ── CONSTANTS ──────────────────────────────────────────────
 const STEPS = [
@@ -204,22 +200,7 @@ const filtered = computed(() => {
 // ── HELPERS ────────────────────────────────────────────────
 const stepIdx = (estado) => STEP_KEYS.indexOf(estado)
 
-const formatDate = (iso) => {
-  if (!iso) return '—'
-  return new Date(iso).toLocaleDateString('es-CO', {
-    year: 'numeric', month: 'short', day: 'numeric',
-    hour: '2-digit', minute: '2-digit',
-  })
-}
-
-const formatHours = (h) => {
-  if (h === null || h === undefined) return null
-  if (h < 1) return `${Math.round(h * 60)} min`
-  const d = Math.floor(h / 24)
-  const rem = Math.round(h % 24)
-  if (d > 0) return `${d}d ${rem}h`
-  return `${h}h`
-}
+const formatDate = (iso) => formatearFechaHoraColombia(iso)
 
 const badge = (estado) => BADGE[estado] || { cls: 'b-neutral', text: estado }
 
@@ -239,7 +220,7 @@ const formatCOP = (val) => {
       <div class="mp-page-header">
         <div>
           <h1 class="mp-title">{{ (userRole === 'agencia' || userRole === 'proveedor') ? 'Mis Compras' : 'Mis Productos' }}</h1>
-          <p class="mp-subtitle">Seguimiento en tiempo real de tus pedidos</p>
+          <p class="mp-subtitle">Estado y seguimiento de tus pedidos</p>
         </div>
         <button class="mp-refresh-btn" @click="fetchOrders" :disabled="loading" title="Actualizar">
           <svg :class="['mp-refresh-icon', loading ? 'spinning' : '']" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -335,7 +316,7 @@ const formatCOP = (val) => {
           </svg>
         </div>
         <p class="mp-empty-title">Sin pedidos en esta categoría</p>
-        <p class="mp-empty-sub">Cuando compres productos, aparecerán aquí con seguimiento en tiempo real.</p>
+        <p class="mp-empty-sub">Cuando compres productos, aparecerán aquí para consultar su estado.</p>
       </div>
 
       <!-- ── ORDER CARDS GRID ──────────────────────────────── -->
@@ -395,17 +376,6 @@ const formatCOP = (val) => {
               <circle cx="12" cy="12" r="10"/><path d="M15 9l-6 6M9 9l6 6"/>
             </svg>
             Pedido {{ order.estado }}
-          </div>
-
-          <!-- Time estimate (solo activos no terminados) -->
-          <div v-if="!order.es_terminal && order.proximo_estado && order.estado !== 'Entregado'" class="mp-eta">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-              <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
-            </svg>
-            <span>
-              Llegará a <strong>{{ order.proximo_estado }}</strong> en aprox.
-              <strong class="eta-time">{{ formatHours(order.horas_para_proximo) }}</strong>
-            </span>
           </div>
 
           <!-- Acción de Cancelación (Solo en Empaque) -->
@@ -494,7 +464,7 @@ const formatCOP = (val) => {
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
                 </svg>
-                <span>El stock se devolverá automáticamente al inventario.</span>
+                <span>El stock se devolverá automáticamente al inventario. La devolución monetaria (100% en estado Pendiente de Empaque) se tramita por conciliación con soporte.</span>
               </div>
             </div>
 
@@ -906,23 +876,6 @@ const formatCOP = (val) => {
 .tb-danger  { background: rgba(248,113,113,0.1); color: #f87171; border: 1px solid rgba(248,113,113,0.2); }
 .tb-neutral { background: rgba(155,168,160,0.08); color: #9ba8a0; border: 1px solid rgba(155,168,160,0.18); }
 
-/* ── ETA ──────────────────────────────────────────────── */
-.mp-eta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 12px 18px 0;
-  padding: 9px 13px;
-  background: rgba(96,165,250,0.07);
-  border: 1px solid rgba(96,165,250,0.15);
-  border-radius: 9px;
-  font-size: 12px;
-  color: #94a3b8;
-  line-height: 1.5;
-}
-.mp-eta svg { width: 14px; height: 14px; flex-shrink: 0; color: #60a5fa; }
-.eta-time { color: #60a5fa; }
-
 /* ── DELIVERED BANNER ─────────────────────────────────── */
 .mp-delivered-container {
   margin: 12px 18px 0;
@@ -1314,7 +1267,6 @@ const formatCOP = (val) => {
 .mp-grid.view-columnas .mp-step-label { font-size: 8px; }
 .mp-grid.view-columnas .mp-step-circle { width: 22px; height: 22px; }
 .mp-grid.view-columnas .mp-step-line { top: 10px; left: calc(50% + 11px); right: calc(-50% + 11px); }
-.mp-grid.view-columnas .mp-eta, 
 .mp-grid.view-columnas .mp-terminal-banner, 
 .mp-grid.view-columnas .mp-cancel-container, 
 .mp-grid.view-columnas .mp-delivered-container { margin: 10px 14px 0; }
@@ -1345,7 +1297,6 @@ const formatCOP = (val) => {
     flex: 1.5;
     margin: 0;
   }
-  .mp-grid.view-filas .mp-eta,
   .mp-grid.view-filas .mp-terminal-banner {
     margin: 0;
     flex: 1;

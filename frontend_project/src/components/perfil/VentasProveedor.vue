@@ -2,16 +2,19 @@
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
 import axios from '@/api/axios'
+import { useNotificacion } from '@/composables/useNotificacion'
 
 const props = defineProps({
   perfil: { type: Object, default: () => ({}) }
 })
 
 const route = useRoute()
+const { mostrarNotificacion } = useNotificacion()
 
 // ── STATE ─────────────────────────────────────────────────────────────────
 const rawData      = ref({ reservasAgrupadas: [], rechazadosAgrupados: [], cancelaciones: [] })
 const loading      = ref(true)
+const errorMsg     = ref('')
 const globalSearch = ref('')
 const searchQuery  = ref('')
 const exporting = ref(false)
@@ -40,47 +43,44 @@ const fMaxQty      = ref(null)
 
 // ── CONSTANTS ─────────────────────────────────────────────────────────────
 const TAB_STATE_MAP = {
-  pendientes: ['Pendiente de Empaque', 'Confirmado'],
-  encamino:   ['Enviado', 'En Tránsito'],
+  pendientes: ['Pendiente de Empaque'],
+  encamino:   ['Enviado', 'En Tránsito', 'Llegó'],
   entregados: ['Entregado'],
-  anulados:   ['Cancelado'] // Antes: ['Devuelto', 'Cancelado', 'Reembolsado']
+  anulados:   ['Cancelado', 'Rechazado', 'Devuelto', 'Reembolsado']
 }
 
 const TABS = [
   { id: 'pendientes', label: 'Pedidos Activos' },
-  { id: 'encamino',   label: 'En Camino' },
+  { id: 'encamino',   label: 'En Camino / Llegó' },
   { id: 'entregados', label: 'Entregados' },
-  { id: 'anulados',   label: 'Cancelados' }
+  { id: 'anulados',   label: 'Anulados' }
 ]
 
 const BADGE_MAP = {
   'Pendiente de Empaque': { text: 'Pendiente',   cls: 'badge-warn',    dot: '#fbbf24' },
-  'Confirmado':           { text: 'Confirmado',   cls: 'badge-warn',    dot: '#fbbf24' },
-  'Enviado':              { text: 'Enviado',       cls: 'badge-info',    dot: '#60a5fa' },
-  'En Tránsito':          { text: 'En Tránsito',  cls: 'badge-info',    dot: '#60a5fa' },
-  'Llegó':                { text: 'Llegó',        cls: 'badge-llegó',   dot: '#2dd4bf' },
-  'Entregado':            { text: 'Entregado',     cls: 'badge-success', dot: '#4ade80' },
-  'Devuelto':             { text: 'Devuelto',      cls: 'badge-error',   dot: '#f87171' },
-  'Cancelado':            { text: 'Cancelado',     cls: 'badge-error',   dot: '#f87171' },
-  'Reembolsado':          { text: 'Reembolsado',   cls: 'badge-neutral', dot: '#9ba8a0' }
+  'Confirmado':           { text: 'Confirmado',  cls: 'badge-warn',    dot: '#fbbf24' },
+  'Enviado':              { text: 'Enviado',     cls: 'badge-info',    dot: '#60a5fa' },
+  'En Tránsito':          { text: 'En Tránsito', cls: 'badge-info',    dot: '#60a5fa' },
+  'Llegó':                { text: 'Llegó',       cls: 'badge-llegó',   dot: '#2dd4bf' },
+  'Entregado':            { text: 'Entregado',   cls: 'badge-success', dot: '#4ade80' },
+  'Devuelto':             { text: 'Devuelto',    cls: 'badge-error',   dot: '#f87171' },
+  'Rechazado':            { text: 'Rechazado',   cls: 'badge-error',   dot: '#f87171' },
+  'Cancelado':            { text: 'Cancelado',   cls: 'badge-error',   dot: '#f87171' },
+  'Reembolsado':          { text: 'Reembolsado', cls: 'badge-neutral', dot: '#9ba8a0' }
 }
 
 const NEXT_STATE_MAP = {
   'Pendiente de Empaque': 'Enviado',
-  'Confirmado':           'Enviado',
   'Enviado':              'En Tránsito',
   'En Tránsito':          'Llegó',
-  'Llegó':                'Entregado',
-  'Entregado':            'Devuelto',
-  'Devuelto':             'Reembolsado',
-  'Cancelado':            'Reembolsado'
+  'Llegó':                'Entregado'
 }
 
 const NAV_ITEMS = [
   { label: 'Dashboard',     to: '/panel/dashboard',        icon: 'grid'  },
   { label: 'Ver Ventas',    to: '/panel/gestion-reservas', icon: 'chart' },
   { label: 'Mis Productos', to: '/panel/productos',        icon: 'box'   },
-  { label: 'Mi Perfil',     to: '/panel/perfil-empresa',   icon: 'user'  }
+  { label: 'Mi Perfil',     to: '/perfil',                 icon: 'user'  }
 ]
 
 const ICONS = {
@@ -93,11 +93,13 @@ const ICONS = {
 // ── FETCH ──────────────────────────────────────────────────────────────────
 const fetchData = async () => {
   loading.value = true
+  errorMsg.value = ''
   try {
     const { data } = await axios.get('/api/proveedor/gestion-logistica/')
     rawData.value = data
   } catch (e) {
     console.error('VentasProveedor fetch error:', e)
+    errorMsg.value = e.response?.data?.error || e.response?.data?.detail || 'No pudimos cargar tus ventas. Intenta nuevamente.'
   } finally {
     loading.value = false
   }
@@ -126,12 +128,11 @@ const availableMonths = computed(() => {
   const months = new Set()
   allOrders.value.forEach(o => {
     if (o.fecha_pedido) {
-      const date = new Date(o.fecha_pedido)
       const key = o.fecha_pedido.substring(0, 7) // 'YYYY-MM'
       months.add(key)
     }
   })
-  
+
   return Array.from(months)
     .sort((a,b) => b.localeCompare(a))
     .map(m => {
@@ -158,8 +159,8 @@ const filtered = computed(() => {
   const q = (searchQuery.value || globalSearch.value).toLowerCase().trim()
   if (q) {
     rows = rows.filter(o =>
-      o.nombre?.toLowerCase().includes(q) ||
-      o.producto_nombre?.toLowerCase().includes(q) ||
+      (o.nombre || '').toLowerCase().includes(q) ||
+      (o.producto_nombre || '').toLowerCase().includes(q) ||
       String(o.id_transaccion || '').includes(q)
     )
   }
@@ -174,10 +175,10 @@ const filtered = computed(() => {
     rows = rows.filter(o => o.fecha_pedido && new Date(o.fecha_pedido).getTime() <= to)
   }
   if (fMinVal.value != null) {
-    rows = rows.filter(o => (o.precio_total || 0) >= fMinVal.value)
+    rows = rows.filter(o => Number(o.monto_total || 0) >= fMinVal.value)
   }
   if (fMaxVal.value != null) {
-    rows = rows.filter(o => (o.precio_total || 0) <= fMaxVal.value)
+    rows = rows.filter(o => Number(o.monto_total || 0) <= fMaxVal.value)
   }
   if (fMinQty.value != null) {
     rows = rows.filter(o => (o.cupos || 0) >= fMinQty.value)
@@ -260,37 +261,57 @@ const toggleSidebar = () => {
   isSidebarOpen.value = !isSidebarOpen.value
 }
 
+const leerErrorBlob = async (err, fallback) => {
+  const raw = err?.response?.data
+  if (raw instanceof Blob) {
+    try {
+      const text = await raw.text()
+      const parsed = JSON.parse(text)
+      return parsed?.error || parsed?.detail || fallback
+    } catch {
+      return fallback
+    }
+  }
+  return raw?.error || raw?.detail || fallback
+}
+
 const actualizarEstado = async (order, nuevoEstado) => {
   closeMenu()
+  if (nuevoEstado === 'Devuelto') {
+    const confirmado = window.confirm('¿Confirmas registrar la devolución de este pedido entregado?')
+    if (!confirmado) return
+  }
   try {
     await axios.post('/api/proveedor/gestion-logistica/actualizar-estado/', {
       id_detalle: order.id_detalle,
       estado: nuevoEstado
     })
+    mostrarNotificacion(`Estado actualizado a "${nuevoEstado}".`, 'exito')
     await fetchData()
   } catch (e) {
     console.error(e)
-    alert('Error al actualizar el estado del pedido.')
+    mostrarNotificacion(e.response?.data?.error || e.response?.data?.detail || 'Error al actualizar el estado del pedido.', 'error')
   }
 }
 
 const anularPedido = async (order) => {
   closeMenu()
-  if (!confirm('¿Estás seguro de que deseas anular este pedido? El stock será devuelto automáticamente.')) return
+  if (!window.confirm('¿Estás seguro de que deseas anular este pedido? El stock será devuelto automáticamente.')) return
   try {
     await axios.post('/api/proveedor/gestion-logistica/anular/', { id_detalle: order.id_detalle })
+    mostrarNotificacion('Pedido rechazado y stock restaurado.', 'exito')
     await fetchData()
   } catch (e) {
     console.error(e)
-    alert('Error al anular el pedido.')
+    mostrarNotificacion(e.response?.data?.error || e.response?.data?.detail || 'Error al anular el pedido.', 'error')
   }
 }
 
 async function ejecutarDescarga() {
   if (exporting.value) return
-  
+
   if (filtered.value.length === 0) {
-    alert('No hay datos para exportar con los filtros actuales.')
+    mostrarNotificacion('No hay datos para exportar con los filtros actuales.', 'warning')
     return
   }
 
@@ -300,22 +321,22 @@ async function ejecutarDescarga() {
       detalles_ids: filtered.value.map(o => o.id_detalle),
       formato: exportFormat.value
     }
-    
+
     const response = await axios.post('/api/proveedor/gestion-logistica/exportar/', payload, { responseType: 'blob' })
     descargarArchivo(response.data, `Reporte_Despacho_Personalizado`)
   } catch (err) {
     console.error(err)
-    alert('Error al exportar el reporte.')
+    const msg = await leerErrorBlob(err, 'Error al exportar el reporte.')
+    mostrarNotificacion(msg, 'error')
   } finally {
     exporting.value = false
   }
 }
 
 async function ejecutarDescargaGlobal() {
-  console.log('Iniciando descarga global...', selectedMonth.value)
   if (exportingGlobal.value) return
   if (!selectedMonth.value) {
-    alert('Por favor selecciona un mes del selector (Todos los meses / [Mes]) para generar el reporte consolidado.')
+    mostrarNotificacion('Por favor selecciona un mes del selector para generar el reporte consolidado.', 'warning')
     return
   }
   exportingGlobal.value = true
@@ -324,16 +345,16 @@ async function ejecutarDescargaGlobal() {
       mes: selectedMonth.value,
       formato: exportFormat.value
     }, { responseType: 'blob' })
-    
+
     if (response.status === 200) {
       descargarArchivo(response.data, `Reporte_Consolidado_Mensual_${selectedMonth.value}`)
     } else {
-      alert('El servidor respondió con un error al generar el reporte.')
+      mostrarNotificacion('El servidor respondió con un error al generar el reporte.', 'error')
     }
   } catch (err) {
     console.error('Error en descarga global:', err)
-    const msg = err.response?.data?.error || 'Error al conectar con el servidor para exportar el reporte consolidado.'
-    alert(msg)
+    const msg = await leerErrorBlob(err, 'Error al conectar con el servidor para exportar el reporte consolidado.')
+    mostrarNotificacion(msg, 'error')
   } finally {
     exportingGlobal.value = false
   }
@@ -343,13 +364,14 @@ function descargarArchivo(blob, filenamePrefix) {
   const url = window.URL.createObjectURL(new Blob([blob]))
   const link = document.createElement('a')
   link.href = url
-  
+
   const ext = exportFormat.value.toLowerCase() === 'xls' ? 'xlsx' : exportFormat.value.toLowerCase()
   link.setAttribute('download', `${filenamePrefix}_${new Date().toISOString().slice(0,10)}.${ext}`)
-  
+
   document.body.appendChild(link)
   link.click()
   document.body.removeChild(link)
+  window.URL.revokeObjectURL(url)
 }
 
 // ── HELPERS ───────────────────────────────────────────────────────────────
@@ -485,6 +507,11 @@ onBeforeUnmount(() => {
           <p>Sincronizando registros de ventas...</p>
         </div>
 
+        <div v-else-if="errorMsg" role="alert" class="vp-loading-state">
+          <p style="color:#f87171; font-weight:700;">{{ errorMsg }}</p>
+          <button type="button" class="vp-btn-primary" @click="fetchData">Reintentar</button>
+        </div>
+
         <template v-else>
           <!-- SURFACE CARD -->
           <div class="vp-surface">
@@ -493,7 +520,7 @@ onBeforeUnmount(() => {
             <div class="vp-view-header">
               <div class="vp-view-header-left">
                 <h2 class="vp-view-title" id="ventas-title">Gestión de Ventas</h2>
-                <p class="vp-view-subtitle">Monitorea y gestiona el ciclo completo de tus pedidos en tiempo real</p>
+                <p class="vp-view-subtitle">Monitorea y gestiona el ciclo completo de tus pedidos</p>
               </div>
               <div class="vp-view-header-right flex items-center gap-3">
                 <div class="vp-export-selector flex items-center gap-2 bg-zinc-900/50 border border-border px-3 py-1.5 rounded-xl">
@@ -504,7 +531,8 @@ onBeforeUnmount(() => {
                     <option value="PDF">PDF</option>
                   </select>
                 </div>
-                <button 
+                <button
+                  type="button"
                   class="vp-btn-secondary" 
                   id="export-global-btn" 
                   @click="ejecutarDescargaGlobal"
@@ -517,7 +545,8 @@ onBeforeUnmount(() => {
                   </svg>
                   Consolidado Mensual
                 </button>
-                <button 
+                <button
+                  type="button"
                   class="vp-btn-primary" 
                   id="export-btn" 
                   @click="ejecutarDescarga"
@@ -544,6 +573,7 @@ onBeforeUnmount(() => {
                   v-for="tab in TABS"
                   :key="tab.id"
                   :id="`tab-${tab.id}`"
+                  type="button"
                   role="tab"
                   :aria-selected="currentTab === tab.id"
                   class="vp-tab"
@@ -578,13 +608,14 @@ onBeforeUnmount(() => {
                   class="vp-search-input"
                   id="table-search-input"
                 />
-                <button v-if="searchQuery" class="vp-clear-search" @click="searchQuery = ''" title="Limpiar">
+                <button v-if="searchQuery" type="button" class="vp-clear-search" @click="searchQuery = ''" title="Limpiar" aria-label="Limpiar búsqueda">
                   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 6L6 18M6 6l12 12"/></svg>
                 </button>
               </div>
 
               <!-- Advanced Filters Toggle -->
-              <button 
+              <button
+                type="button"
                 class="vp-filters-toggle" 
                 :class="{ 'is-active': showFilters || hasActiveFilters }"
                 @click="showFilters = !showFilters"
@@ -630,8 +661,8 @@ onBeforeUnmount(() => {
                   </div>
                   <!-- Col: Acciones -->
                   <div class="vp-af-actions">
-                    <button class="vp-af-clear" @click="resetFilters">Limpiar Todos</button>
-                    <button class="vp-af-close" @click="showFilters = false">Cerrar</button>
+                    <button type="button" class="vp-af-clear" @click="resetFilters">Limpiar Todos</button>
+                    <button type="button" class="vp-af-close" @click="showFilters = false">Cerrar</button>
                   </div>
                 </div>
               </div>
@@ -659,7 +690,7 @@ onBeforeUnmount(() => {
                     </th>
                      <th class="vp-th vp-th--sort" @click="toggleSort('cupos')">
                       <span>Cant.</span>
-                      <span class="vp-sort-icon" :class="{ '--active': sortKey === 'cupos', '--asc': sortAsc && sortKey === 'nombre' }">
+                      <span class="vp-sort-icon" :class="{ '--active': sortKey === 'cupos', '--asc': sortAsc && sortKey === 'cupos' }">
                         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M7 15l5 5 5-5M7 9l5-5 5 5"/></svg>
                       </span>
                     </th>
@@ -706,6 +737,10 @@ onBeforeUnmount(() => {
                     <td class="vp-td">
                       <span class="vp-cell-primary">{{ order.nombre || '—' }}</span>
                       <span class="vp-cell-secondary">{{ order.identificacion || '—' }}</span>
+                      <span v-if="order.envio?.ciudad || order.envio?.direccion" class="vp-cell-secondary text-[10px]">
+                        {{ [order.envio?.ciudad, order.envio?.direccion, order.envio?.apto].filter(Boolean).join(' · ') }}
+                        <template v-if="order.envio?.telefono"> ({{ order.envio.telefono }})</template>
+                      </span>
                     </td>
                     <td class="vp-td"><span class="vp-cell-mono text-[11px] font-bold">TRX-{{ order.id_transaccion }}</span></td>
                     <td class="vp-td">
@@ -738,7 +773,7 @@ onBeforeUnmount(() => {
                     </td>
                     <td class="vp-td" style="text-align:center;">
                       <div class="row-menu-wrapper">
-                        <button class="vp-more-btn" @click.stop="toggleMenu(order.id_detalle, $event)">
+                        <button type="button" aria-label="Acciones del pedido" class="vp-more-btn" @click.stop="toggleMenu(order.id_detalle, $event)">
                           <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
                         </button>
                       </div>
@@ -762,7 +797,7 @@ onBeforeUnmount(() => {
                         <p class="vp-card-ref">TRX-{{ order.id_transaccion }} • {{ fDate(order.fecha_pedido) }}</p>
                       </div>
                     </div>
-                    <button class="vp-card-menu-btn" @click.stop="toggleMenu(order.id_detalle, $event)">
+                    <button type="button" aria-label="Menú del pedido" class="vp-card-menu-btn" @click.stop="toggleMenu(order.id_detalle, $event)">
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/></svg>
                     </button>
                   </div>
@@ -770,6 +805,13 @@ onBeforeUnmount(() => {
                     <div class="vp-card-field">
                       <span class="vp-card-label">Cliente:</span>
                       <span class="vp-card-value">{{ order.nombre }}</span>
+                    </div>
+                    <div v-if="order.envio?.ciudad || order.envio?.direccion" class="vp-card-field">
+                      <span class="vp-card-label">Envío:</span>
+                      <span class="vp-card-value">
+                        {{ [order.envio?.nombre, order.envio?.ciudad, order.envio?.direccion, order.envio?.apto].filter(Boolean).join(' · ') }}
+                        <template v-if="order.envio?.telefono"> ({{ order.envio.telefono }})</template>
+                      </span>
                     </div>
                     <div class="vp-card-field">
                       <span class="vp-card-label">Ref. Interna:</span>
@@ -795,7 +837,7 @@ onBeforeUnmount(() => {
                       <span class="vp-badge-dot" :style="{ background: getBadge(order.estado).dot }"></span>
                       {{ getBadge(order.estado).text }}
                     </span>
-                    <button v-if="getNext(order.estado)" class="vp-card-action-btn" @click="actualizarEstado(order, getNext(order.estado))">
+                    <button v-if="getNext(order.estado)" type="button" class="vp-card-action-btn" @click="actualizarEstado(order, getNext(order.estado))">
                       Avanzar
                     </button>
                   </div>
@@ -818,16 +860,20 @@ onBeforeUnmount(() => {
                     @click.stop
                   >
                     <p class="vp-dd-header">Gestión de Pedido</p>
-                    <button v-if="getNext(order.estado)" class="vp-dd-item vp-dd-item--accent" @click="actualizarEstado(order, getNext(order.estado))">
+                    <button v-if="getNext(order.estado)" type="button" class="vp-dd-item vp-dd-item--accent" @click="actualizarEstado(order, getNext(order.estado))">
                       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
                       Avanzar a "{{ getNext(order.estado) }}"
                     </button>
-                    <button v-if="order.estado === 'Pendiente de Empaque'" class="vp-dd-item vp-dd-item--danger" @click="anularPedido(order)">
+                    <button v-if="order.estado === 'Entregado'" type="button" class="vp-dd-item vp-dd-item--danger" @click="actualizarEstado(order, 'Devuelto')">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 14l-4-4 4-4"/><path d="M5 10h11a4 4 0 110 8h-1"/></svg>
+                      Registrar Devolución
+                    </button>
+                    <button v-if="order.estado === 'Pendiente de Empaque'" type="button" class="vp-dd-item vp-dd-item--danger" @click="anularPedido(order)">
                       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6m0-6 6 6"/></svg>
                       Anular Pedido
                     </button>
                     <div class="vp-dd-divider"></div>
-                    <button class="vp-dd-item" @click="closeMenu">Cerrar</button>
+                    <button type="button" class="vp-dd-item" @click="closeMenu">Cerrar</button>
                   </div>
                 </transition>
               </Teleport>

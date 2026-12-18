@@ -1,9 +1,13 @@
 from django.core.management.base import BaseCommand
+from django.core.management.color import no_style
+from django.db import connection, transaction
 from autenticacion.models import Categorias
+
 
 class Command(BaseCommand):
     help = 'Actualiza las categorías base a implementos de seguridad y turismo'
 
+    @transaction.atomic
     def handle(self, *args, **kwargs):
         categorias = [
             (1, 'Equipos de Supervivencia', 'Implementos críticos para expediciones en la selva, como kits de fuego, purificadores de agua y mantas térmicas.'),
@@ -24,22 +28,24 @@ class Command(BaseCommand):
             (16, 'Supervivencia y herramientas', 'Cuchillos, machetes, herramientas multiuso y cuerda.'),
         ]
 
-        # Eliminar si hay sobrantes
-        Categorias.objects.filter(id__gt=16).delete()
-
         count = 0
         for cat_id, nombre, desc in categorias:
             obj, created = Categorias.objects.update_or_create(
                 id=cat_id,
                 defaults={
                     'nombre': nombre,
-                    'caracteristicas': {'descripcion': desc}
-                }
+                    'caracteristicas': {'descripcion': desc},
+                },
             )
             count += 1
             if created:
                 self.stdout.write(self.style.SUCCESS(f'OK Categoría creada: {nombre}'))
             else:
                 self.stdout.write(self.style.WARNING(f'UP Categoría actualizada: {nombre}'))
+
+        sentencias = connection.ops.sequence_reset_sql(no_style(), [Categorias])
+        with connection.cursor() as cursor:
+            for sentencia in sentencias:
+                cursor.execute(sentencia)
 
         self.stdout.write(self.style.SUCCESS(f'¡Proceso completado! Se sincronizaron {count} categorías.'))

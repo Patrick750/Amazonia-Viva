@@ -1,6 +1,7 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import axios from '@/api/axios';
+import { formatearFechaHoraColombia, hoyEnColombia } from '@/utils/fechaColombia';
 
 // ── Estado global ─────────────────────────────────────────────────────────────
 const cargando        = ref(true);
@@ -11,6 +12,7 @@ const errorSaldos     = ref('');
 const movimientos     = ref([]);
 const paginacion      = ref({ page: 1, page_size: 15, total_count: 0, total_pages: 1 });
 const cargandoMovs    = ref(false);
+const errorMovs       = ref('');
 const filtroTipo      = ref('todos');
 const filtroDesde     = ref('');
 const filtroHasta     = ref('');
@@ -19,28 +21,85 @@ const activeTab       = ref('movimientos'); // 'movimientos' o 'retiros'
 // ── Retiros ──────────────────────────────────────────────────────────────────
 const retiros         = ref([]);
 const cargandoRetiros = ref(false);
+const errorRetiros    = ref('');
 
 // ── Modal Retiro ──────────────────────────────────────────────────────────────
 const showRetiroModal  = ref(false);
 const retiroMonto      = ref('');
 const retiroMetodo     = ref('');
-const retiroDatos      = ref({ banco: '', cuenta: '', tipo_cuenta: '', titular: '', numero: '' });
+const retiroDatos      = ref({ banco: '', cuenta: '', tipo_cuenta: 'ahorros', titular: '', numero: '' });
 const retiroProcesando = ref(false);
 const retiroExito      = ref(null);
 const retiroError      = ref('');
+let retiroTimer        = null;
 
 // ── Exportar ──────────────────────────────────────────────────────────────────
-const exportando       = ref(false);
-const showExportMobile = ref(false);
+const exportando        = ref(false);
+const errorExport       = ref('');
+const showExportMobile  = ref(false);
+const showExportDesktop = ref(false);
+const exportMenuRef     = ref(null);
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 const COP = (v) =>
-  new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(v || 0);
+  new Intl.NumberFormat('es-CO', {
+    style: 'currency',
+    currency: 'COP',
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  }).format(Number(v) || 0);
 
-const formatFecha = (iso) => {
-  if (!iso) return '—';
-  return new Intl.DateTimeFormat('es-CO', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
+const formatFecha = (iso) => formatearFechaHoraColombia(iso);
+
+function extraerError(e, fallback) {
+  const data = e?.response?.data;
+  if (!data) return fallback;
+  if (typeof data === 'string') return data;
+  if (typeof data.error === 'string') return data.error;
+  if (Array.isArray(data.error) && data.error.length) return String(data.error[0]);
+  if (typeof data.detail === 'string') return data.detail;
+  for (const key of ['datos_bancarios', 'monto', 'metodo', 'non_field_errors']) {
+    const val = data[key];
+    if (typeof val === 'string') return val;
+    if (Array.isArray(val) && val.length) return String(val[0]);
+  }
+  const firstKey = Object.keys(data)[0];
+  if (firstKey) {
+    const val = data[firstKey];
+    if (typeof val === 'string') return val;
+    if (Array.isArray(val) && val.length) return String(val[0]);
+  }
+  return fallback;
+}
+
+const parseMontoRaw = (valor) => {
+  const raw = String(valor ?? '').trim().replace(/\s+/g, '');
+  if (!raw) return NaN;
+  let normalizado = raw;
+  if (raw.includes(',') && raw.includes('.')) {
+    normalizado = raw.replace(/\./g, '').replace(',', '.');
+  } else if (raw.includes(',')) {
+    normalizado = raw.replace(',', '.');
+  }
+  if (!/^\d+(\.\d+)?$/.test(normalizado)) return NaN;
+  const num = Number(normalizado);
+  return Number.isFinite(num) ? num : NaN;
 };
+
+const paginasVisibles = computed(() => {
+  const total = Math.max(1, Number(paginacion.value.total_pages) || 1);
+  const actual = Math.min(Math.max(1, Number(paginacion.value.page) || 1), total);
+  const maxBotones = Math.min(total, 5);
+  let inicio = Math.max(1, actual - Math.floor(maxBotones / 2));
+  let fin = inicio + maxBotones - 1;
+  if (fin > total) {
+    fin = total;
+    inicio = Math.max(1, fin - maxBotones + 1);
+  }
+  const paginas = [];
+  for (let p = inicio; p <= fin; p++) paginas.push(p);
+  return paginas;
+});
 
 // ── Carga de saldos ───────────────────────────────────────────────────────────
 async function cargarSaldos() {
@@ -50,7 +109,7 @@ async function cargarSaldos() {
     const { data } = await axios.get('api/liquidacion/saldos/');
     saldos.value = data;
   } catch (e) {
-    errorSaldos.value = e.response?.data?.error || 'No se pudieron cargar los saldos.';
+    errorSaldos.value = extraerError(e, 'No se pudieron cargar los saldos.');
   } finally {
     cargando.value = false;
   }
@@ -59,6 +118,7 @@ async function cargarSaldos() {
 // ── Carga de movimientos ──────────────────────────────────────────────────────
 async function cargarMovimientos(page = 1) {
   cargandoMovs.value = true;
+  errorMovs.value = '';
   try {
     const params = {
       page,
@@ -71,7 +131,7 @@ async function cargarMovimientos(page = 1) {
     movimientos.value  = data.movimientos;
     paginacion.value   = data.pagination;
   } catch (e) {
-    console.error('Error cargando movimientos:', e);
+    errorMovs.value = extraerError(e, 'No se pudieron cargar los movimientos.');
   } finally {
     cargandoMovs.value = false;
   }
@@ -79,11 +139,12 @@ async function cargarMovimientos(page = 1) {
 
 async function cargarRetiros() {
   cargandoRetiros.value = true;
+  errorRetiros.value = '';
   try {
     const { data } = await axios.get('api/liquidacion/retiros/');
     retiros.value = data;
   } catch (e) {
-    console.error('Error cargando retiros:', e);
+    errorRetiros.value = extraerError(e, 'No se pudo cargar el historial de retiros.');
   } finally {
     cargandoRetiros.value = false;
   }
@@ -96,14 +157,42 @@ function irPagina(p) {
   cargarMovimientos(p);
 }
 
+const cerrarMenusExport = (event) => {
+  if (showExportDesktop.value && exportMenuRef.value && !exportMenuRef.value.contains(event.target)) {
+    showExportDesktop.value = false;
+  }
+};
+
+const manejarEscapeExport = (event) => {
+  if (event.key === 'Escape') {
+    showExportDesktop.value = false;
+    showExportMobile.value = false;
+  }
+};
+
 onMounted(() => {
   cargarSaldos();
   cargarMovimientos();
   cargarRetiros();
+  document.addEventListener('click', cerrarMenusExport);
+  document.addEventListener('keydown', manejarEscapeExport);
+});
+
+onUnmounted(() => {
+  if (retiroTimer) {
+    clearTimeout(retiroTimer);
+    retiroTimer = null;
+  }
+  document.removeEventListener('click', cerrarMenusExport);
+  document.removeEventListener('keydown', manejarEscapeExport);
 });
 
 // ── Retiro ────────────────────────────────────────────────────────────────────
 function abrirRetiro() {
+  if (retiroTimer) {
+    clearTimeout(retiroTimer);
+    retiroTimer = null;
+  }
   retiroMonto.value     = '';
   retiroMetodo.value    = '';
   retiroDatos.value     = { banco: '', cuenta: '', tipo_cuenta: 'ahorros', titular: '', numero: '' };
@@ -113,47 +202,106 @@ function abrirRetiro() {
 }
 
 function cerrarRetiro() {
+  if (retiroTimer) {
+    clearTimeout(retiroTimer);
+    retiroTimer = null;
+  }
   showRetiroModal.value = false;
 }
 
-const montoParsed = computed(() => {
-  const raw = String(retiroMonto.value).replace(/\./g, '').replace(',', '.');
-  return parseFloat(raw) || 0;
-});
+function seleccionarMetodo(id) {
+  const anteriorEsBanco = retiroMetodo.value === 'transferencia_bancaria';
+  const nuevoEsBanco = id === 'transferencia_bancaria';
+  if (anteriorEsBanco !== nuevoEsBanco) {
+    retiroDatos.value.cuenta = '';
+  }
+  if (nuevoEsBanco && !retiroDatos.value.tipo_cuenta) {
+    retiroDatos.value.tipo_cuenta = 'ahorros';
+  }
+  retiroMetodo.value = id;
+  retiroError.value = '';
+}
 
 async function confirmarRetiro() {
   retiroError.value = '';
-  if (!retiroMonto.value || montoParsed.value <= 0) {
+  const monto = parseMontoRaw(retiroMonto.value);
+  if (!Number.isFinite(monto) || monto <= 0) {
     retiroError.value = 'Ingresa un monto válido.';
+    return;
+  }
+  if (Math.abs(monto * 100 - Math.round(monto * 100)) > 1e-6) {
+    retiroError.value = 'El monto solo puede tener hasta 2 decimales.';
+    return;
+  }
+  const disponible = Number(saldos.value?.saldo_disponible || 0);
+  if (monto > disponible) {
+    retiroError.value = 'El monto supera tu saldo disponible.';
     return;
   }
   if (!retiroMetodo.value) {
     retiroError.value = 'Selecciona un método de retiro.';
     return;
   }
+
+  const titular = (retiroDatos.value.titular || '').trim();
+  const numero = (retiroDatos.value.numero || '').trim();
+  const cuenta = (retiroDatos.value.cuenta || '').trim();
+  const banco = (retiroDatos.value.banco || '').trim();
+  const tipoCuenta = (retiroDatos.value.tipo_cuenta || '').trim();
+
+  let datosBancarios;
+  if (retiroMetodo.value === 'transferencia_bancaria') {
+    if (!banco || !cuenta || !['ahorros', 'corriente'].includes(tipoCuenta) || !titular || !numero) {
+      retiroError.value = 'Completa banco, cuenta, tipo de cuenta, titular y número de documento.';
+      return;
+    }
+    datosBancarios = { banco, cuenta, tipo_cuenta: tipoCuenta, titular, numero };
+  } else {
+    if (!/^\d{10}$/.test(cuenta)) {
+      retiroError.value = 'Ingresa un número de celular válido de 10 dígitos.';
+      return;
+    }
+    if (!titular || !numero) {
+      retiroError.value = 'Completa el nombre completo y el número de documento del titular.';
+      return;
+    }
+    datosBancarios = { cuenta, titular, numero };
+  }
+
   retiroProcesando.value = true;
   try {
     const { data } = await axios.post('api/liquidacion/solicitar-retiro/', {
-      monto: montoParsed.value,
+      monto: monto.toFixed(2),
       metodo: retiroMetodo.value,
-      datos_bancarios: retiroDatos.value,
+      datos_bancarios: datosBancarios,
     });
     retiroExito.value = data;
-    setTimeout(() => {
+    cargarSaldos();
+    cargarRetiros();
+    retiroTimer = setTimeout(() => {
       cerrarRetiro();
-      cargarSaldos();
-      cargarRetiros();
     }, 3500);
   } catch (e) {
-    retiroError.value = e.response?.data?.error || 'Error al procesar el retiro.';
+    retiroError.value = extraerError(e, 'Error al procesar el retiro.');
   } finally {
     retiroProcesando.value = false;
   }
 }
 
 // ── Exportar ──────────────────────────────────────────────────────────────────
+function toggleMenuExport() {
+  if (window.innerWidth < 640) {
+    showExportMobile.value = true;
+  } else {
+    showExportDesktop.value = !showExportDesktop.value;
+  }
+}
+
 async function exportarReporte(formato = 'csv') {
   exportando.value = true;
+  errorExport.value = '';
+  showExportDesktop.value = false;
+  showExportMobile.value = false;
   try {
     const params = { tipo: filtroTipo.value, formato };
     if (filtroDesde.value) params.fecha_desde = filtroDesde.value;
@@ -175,11 +323,21 @@ async function exportarReporte(formato = 'csv') {
     const a = document.createElement('a');
     const ext = (formato === 'xls' || formato === 'excel') ? 'xlsx' : (formato === 'pdf' ? 'pdf' : 'csv');
     a.href = url;
-    a.download = `movimientos_amazonia_${new Date().toISOString().slice(0, 10)}.${ext}`;
+    a.download = `movimientos_amazonia_${hoyEnColombia()}.${ext}`;
     a.click();
     URL.revokeObjectURL(url);
   } catch (e) {
-    console.error('Error exportando:', e);
+    if (e?.response?.data instanceof Blob) {
+      try {
+        const texto = await e.response.data.text();
+        const json = JSON.parse(texto);
+        errorExport.value = json.error || json.detail || 'No se pudo exportar el reporte.';
+      } catch {
+        errorExport.value = 'No se pudo exportar el reporte.';
+      }
+    } else {
+      errorExport.value = extraerError(e, 'No se pudo exportar el reporte.');
+    }
   } finally {
     exportando.value = false;
   }
@@ -198,6 +356,16 @@ const tipoIcono = {
   reembolso: 'M19 14l-7 7-7-7M12 21V3',
 };
 
+const estadoRetiroClase = (estado) => {
+  if (estado === 'Pagado' || estado === 'Aprobado') {
+    return 'text-emerald-400 bg-emerald-500/10 border-emerald-500/25';
+  }
+  if (estado === 'Rechazado' || estado === 'Cancelado') {
+    return 'text-red-400 bg-red-500/10 border-red-500/25';
+  }
+  return 'text-amber-400 bg-amber-500/10 border-amber-500/25';
+};
+
 const filtroLabels = { 
   todos:     'Todos', 
   ingreso:   'Ingresos', 
@@ -210,7 +378,6 @@ const metodoIconos = {
   transferencia_bancaria: 'M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 0 0 3-3V8a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v8a3 3 0 0 0 3 3z',
   nequi:   'M12 18h.01M8 21h8a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2z',
   daviplata:'M12 18h.01M8 21h8a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2z',
-  pse:     'M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0 1 12 2.944a11.955 11.955 0 0 1-8.618 3.04A12.02 12.02 0 0 0 3 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z',
 };
 </script>
 
@@ -333,11 +500,14 @@ const metodoIconos = {
           <div class="relative bg-white/4 border border-white/10 rounded-2xl p-6 overflow-hidden group hover:bg-white/6 hover:border-white/18 transition-all duration-300 sm:col-span-3 lg:col-span-1">
             <div class="absolute -right-6 -bottom-6 w-28 h-28 rounded-full bg-red-500/6 group-hover:bg-red-500/10 transition-all duration-500"></div>
             <p class="text-[11px] uppercase tracking-widest font-bold text-red-400/70 mb-1">Dinero Retirado</p>
-            <p class="text-3xl font-black text-red-400 tabular-nums leading-none mb-1">{{ COP(saldos.retiros_realizados) }}</p>
+            <p class="text-3xl font-black text-red-400 tabular-nums leading-none mb-1">{{ COP(saldos.retiros_realizados ?? 0) }}</p>
             <p class="text-xs text-white/40">Total retirado de la plataforma</p>
             <div class="mt-4 flex items-center gap-1.5">
               <div class="w-1.5 h-1.5 rounded-full bg-red-400/70"></div>
-              <span class="text-[11px] text-red-400/70 font-semibold">Salida de capital</span>
+              <span v-if="Number(saldos.saldo_comprometido || 0) > Number(saldos.retiros_realizados || 0)" class="text-[11px] text-amber-400/80 font-semibold">
+                En proceso: {{ COP(Math.max(0, Number(saldos.saldo_comprometido || 0) - Number(saldos.retiros_realizados || 0))) }}
+              </span>
+              <span v-else class="text-[11px] text-red-400/70 font-semibold">Salida de capital</span>
             </div>
           </div>
         </div>
@@ -397,11 +567,14 @@ const metodoIconos = {
             </div>
 
             <!-- Exportar Reporte -->
-            <div class="relative group/export w-full sm:w-auto">
+            <div ref="exportMenuRef" class="relative w-full sm:w-auto">
               <button
-                @click="showExportMobile = true"
+                type="button"
+                @click="toggleMenuExport"
                 :disabled="exportando"
-                class="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-white/8 border border-white/12 text-white/70 hover:bg-white/12 hover:text-white text-xs font-bold transition-all disabled:opacity-50"
+                :aria-expanded="showExportDesktop || showExportMobile"
+                aria-haspopup="menu"
+                class="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-white/8 border border-white/12 text-white/70 hover:bg-white/12 hover:text-white text-xs font-bold transition-all disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-emerald-400/50"
               >
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
@@ -409,23 +582,27 @@ const metodoIconos = {
                 {{ exportando ? 'Exportando…' : 'Exportar como' }}
               </button>
               
-              <!-- Dropdown Formatos (Desktop: hover) -->
-              <div class="absolute right-0 top-full mt-2 w-48 bg-[#0d2114] border border-white/10 rounded-xl shadow-2xl opacity-0 invisible sm:group-hover/export:opacity-100 sm:group-hover/export:visible transition-all z-20 overflow-hidden hidden sm:block">
-                <button @click="exportarReporte('csv')" class="w-full text-left px-4 py-3 text-xs hover:bg-white/5 flex items-center gap-3 border-b border-white/5">
+              <!-- Dropdown Formatos (Desktop: click & teclado accesible) -->
+              <div
+                v-show="showExportDesktop"
+                role="menu"
+                class="hidden sm:block absolute right-0 top-full mt-2 w-48 bg-[#0d2114] border border-white/10 rounded-xl shadow-2xl z-20 overflow-hidden"
+              >
+                <button type="button" role="menuitem" @click="exportarReporte('csv')" class="w-full text-left px-4 py-3 text-xs hover:bg-white/5 focus:bg-white/10 focus:outline-none flex items-center gap-3 border-b border-white/5">
                   <span class="w-8 h-8 rounded bg-white/5 flex items-center justify-center text-[10px] font-black text-white/30">CSV</span>
                   <div>
                     <p class="text-white font-bold">CSV</p>
                     <p class="text-white/35 text-[9px]">Valores separados por coma</p>
                   </div>
                 </button>
-                <button @click="exportarReporte('excel')" class="w-full text-left px-4 py-3 text-xs hover:bg-white/5 flex items-center gap-3 border-b border-white/5">
+                <button type="button" role="menuitem" @click="exportarReporte('excel')" class="w-full text-left px-4 py-3 text-xs hover:bg-white/5 focus:bg-white/10 focus:outline-none flex items-center gap-3 border-b border-white/5">
                   <span class="w-8 h-8 rounded bg-emerald-500/10 flex items-center justify-center text-[10px] font-black text-emerald-400">XLS</span>
                   <div>
                     <p class="text-white font-bold font-white">Excel</p>
                     <p class="text-white/35 text-[9px]">Hoja de cálculo profesional</p>
                   </div>
                 </button>
-                <button @click="exportarReporte('pdf')" class="w-full text-left px-4 py-3 text-xs hover:bg-white/5 flex items-center gap-3">
+                <button type="button" role="menuitem" @click="exportarReporte('pdf')" class="w-full text-left px-4 py-3 text-xs hover:bg-white/5 focus:bg-white/10 focus:outline-none flex items-center gap-3">
                   <span class="w-8 h-8 rounded bg-red-500/10 flex items-center justify-center text-[10px] font-black text-red-400">PDF</span>
                   <div>
                     <p class="text-white font-bold">PDF</p>
@@ -437,11 +614,25 @@ const metodoIconos = {
           </div>
         </div>
 
+        <div v-if="errorExport" class="mx-6 mt-4 bg-red-500/10 border border-red-500/20 rounded-xl px-4 py-3 text-xs text-red-300 flex items-center gap-2" role="alert">
+          <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+          </svg>
+          {{ errorExport }}
+        </div>
+
         <!-- Loading skeleton movimientos -->
         <div v-if="cargandoMovs" class="p-6 space-y-3">
           <div v-for="i in 5" :key="i" class="h-14 bg-white/4 rounded-xl animate-pulse relative overflow-hidden">
             <div class="shimmer absolute inset-0 rounded-xl"></div>
           </div>
+        </div>
+
+        <div v-else-if="errorMovs" class="m-6 bg-red-500/10 border border-red-500/20 rounded-xl p-4 text-sm text-red-300 flex items-center gap-3" role="alert">
+          <svg class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+          </svg>
+          {{ errorMovs }}
         </div>
 
         <!-- Tabla / Vista Móvil -->
@@ -562,7 +753,7 @@ const metodoIconos = {
               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg>
             </button>
             <button
-              v-for="p in Math.min(paginacion.total_pages, 5)" :key="p"
+              v-for="p in paginasVisibles" :key="p"
               @click="irPagina(p)"
               :class="[
                 'w-8 h-8 rounded-lg text-xs font-bold transition-all',
@@ -594,6 +785,13 @@ const metodoIconos = {
           </div>
         </div>
 
+        <div v-else-if="errorRetiros" class="m-6 bg-red-500/10 border border-red-500/20 rounded-xl p-4 text-sm text-red-300 flex items-center gap-3" role="alert">
+          <svg class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+          </svg>
+          {{ errorRetiros }}
+        </div>
+
         <div v-else-if="retiros.length > 0">
           
           <!-- Vista Móvil: Cards -->
@@ -602,14 +800,17 @@ const metodoIconos = {
               v-for="r in retiros" :key="r.id"
               class="p-4 space-y-3 active:bg-white/5 transition-colors"
             >
-              <div class="flex items-center justify-between">
-                <span class="text-[10px] font-mono text-white/30 uppercase">{{ r.referencia }}</span>
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[10px] font-mono text-white/30 uppercase truncate">{{ r.referencia }}</span>
+                <span :class="['text-[9px] font-bold px-2 py-0.5 rounded-full border uppercase tracking-widest shrink-0', estadoRetiroClase(r.estado)]">
+                  {{ r.estado || 'Pendiente' }}
+                </span>
               </div>
               
               <div class="flex items-start gap-3">
                 <div class="w-10 h-10 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center shrink-0">
                   <svg class="w-5 h-5 text-white/30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" :d="metodoIconos[r.metodo] || metodoIconos.pse"/>
+                    <path stroke-linecap="round" stroke-linejoin="round" :d="metodoIconos[r.metodo] || metodoIconos.transferencia_bancaria"/>
                   </svg>
                 </div>
                 <div class="flex-1 min-w-0">
@@ -633,6 +834,7 @@ const metodoIconos = {
                   <th class="text-left px-6 py-3">Referencia</th>
                   <th class="text-left px-4 py-3">Fecha Solicitud</th>
                   <th class="text-left px-4 py-3">Método</th>
+                  <th class="text-center px-4 py-3">Estado</th>
                   <th class="text-right px-6 py-3">Monto</th>
                 </tr>
               </thead>
@@ -644,11 +846,16 @@ const metodoIconos = {
                     <div class="flex items-center gap-2">
                       <div class="w-7 h-7 rounded bg-white/5 border border-white/10 flex items-center justify-center">
                         <svg class="w-4 h-4 text-white/40" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path stroke-linecap="round" stroke-linejoin="round" :d="metodoIconos[r.metodo] || metodoIconos.pse"/>
+                          <path stroke-linecap="round" stroke-linejoin="round" :d="metodoIconos[r.metodo] || metodoIconos.transferencia_bancaria"/>
                         </svg>
                       </div>
                       <span class="text-xs text-white/70">{{ r.metodo.replace('_', ' ').toUpperCase() }}</span>
                     </div>
+                  </td>
+                  <td class="px-4 py-4 text-center">
+                    <span :class="['text-[10px] font-bold px-2.5 py-1 rounded-full border', estadoRetiroClase(r.estado)]">
+                      {{ r.estado || 'Pendiente' }}
+                    </span>
                   </td>
                   <td class="px-6 py-4 text-right font-black text-red-400 tabular-nums">
                     -{{ COP(r.monto) }}
@@ -730,7 +937,7 @@ const metodoIconos = {
                 </div>
                 <div class="flex justify-between text-sm">
                   <span class="text-white/40">Tiempo estimado</span>
-                  <span class="text-white/70 text-xs">{{ retiroExito.estimado }}</span>
+                  <span class="text-white/70 text-xs">{{ retiroExito.estimado || '3-5 días hábiles' }}</span>
                 </div>
               </div>
             </div>
@@ -746,13 +953,14 @@ const metodoIconos = {
                   <input
                     v-model="retiroMonto"
                     type="number"
-                    placeholder="0"
-                    min="10000"
+                    step="0.01"
+                    placeholder="0.00"
+                    min="0.01"
                     :max="saldos?.saldo_disponible"
                     class="w-full bg-white/5 border border-white/10 rounded-xl pl-8 pr-4 py-3.5 text-white text-lg font-black tabular-nums focus:outline-none focus:border-emerald-400/50 transition-colors placeholder:text-white/15"
                   />
                 </div>
-                <p class="text-[10px] text-white/30 mt-1.5">Mínimo: $10,000 COP · Disponible: {{ COP(saldos?.saldo_disponible) }}</p>
+                <p class="text-[10px] text-white/30 mt-1.5">Disponible: {{ COP(saldos?.saldo_disponible) }} · Hasta 2 decimales</p>
               </div>
 
               <!-- Método de retiro -->
@@ -760,8 +968,9 @@ const metodoIconos = {
                 <label class="text-[10px] uppercase tracking-widest font-bold text-white/40 block mb-3">Método de Retiro</label>
                 <div class="grid grid-cols-2 gap-2.5">
                   <button
+                    type="button"
                     v-for="m in saldos?.metodos_retiro" :key="m.id"
-                    @click="retiroMetodo = m.id"
+                    @click="seleccionarMetodo(m.id)"
                     :class="[
                       'flex flex-col items-start gap-1 p-4 rounded-xl border transition-all text-left',
                       retiroMetodo === m.id
@@ -772,7 +981,7 @@ const metodoIconos = {
                     <div class="flex items-center gap-2">
                       <svg class="w-4 h-4 flex-shrink-0" :class="retiroMetodo === m.id ? 'text-emerald-400' : 'text-white/35'"
                         fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
-                        <path stroke-linecap="round" stroke-linejoin="round" :d="metodoIconos[m.id] || metodoIconos.pse"/>
+                        <path stroke-linecap="round" stroke-linejoin="round" :d="metodoIconos[m.id] || metodoIconos.transferencia_bancaria"/>
                       </svg>
                       <span :class="['text-sm font-black', retiroMetodo === m.id ? 'text-emerald-300' : 'text-white/70']">{{ m.nombre }}</span>
                     </div>
@@ -793,12 +1002,15 @@ const metodoIconos = {
                   </select>
                 </div>
                 <input v-model="retiroDatos.titular" placeholder="Nombre del titular" class="input-liq" />
+                <input v-model="retiroDatos.numero" placeholder="Número de documento (CC / NIT)" class="input-liq" />
               </div>
 
               <!-- Datos: Nequi / Daviplata -->
               <div v-if="retiroMetodo === 'nequi' || retiroMetodo === 'daviplata'" class="space-y-3">
-                <label class="text-[10px] uppercase tracking-widest font-bold text-white/40 block">Número de cuenta {{ retiroMetodo === 'nequi' ? 'Nequi' : 'Daviplata' }}</label>
-                <input v-model="retiroDatos.numero" placeholder="+57 300 000 0000" class="input-liq" />
+                <label class="text-[10px] uppercase tracking-widest font-bold text-white/40 block">Datos de {{ retiroMetodo === 'nequi' ? 'Nequi' : 'Daviplata' }}</label>
+                <input v-model="retiroDatos.cuenta" maxlength="10" inputmode="numeric" placeholder="Celular de 10 dígitos (ej. 3001234567)" class="input-liq" />
+                <input v-model="retiroDatos.titular" placeholder="Nombre completo del titular" class="input-liq" />
+                <input v-model="retiroDatos.numero" placeholder="Número de documento (CC / NIT)" class="input-liq" />
               </div>
 
               <!-- Error -->

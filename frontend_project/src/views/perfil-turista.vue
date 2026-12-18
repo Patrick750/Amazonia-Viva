@@ -24,9 +24,18 @@
         <div class="pointer-events-auto text-center sm:text-left">
           <h1 class="text-2xl font-bold text-white">{{ perfil.first_name }} {{ perfil.last_name }}</h1>
           <p class="text-emerald-200 text-sm mt-1">{{ perfil.email }}</p>
-          <span class="inline-flex items-center gap-1 mt-2 bg-emerald-600/60 border border-emerald-400/40 text-emerald-100 text-xs px-2.5 py-1 rounded-full">
+          <span
+            v-if="perfil.email_verificado"
+            class="inline-flex items-center gap-1 mt-2 bg-emerald-600/60 border border-emerald-400/40 text-emerald-100 text-xs px-2.5 py-1 rounded-full"
+          >
             <svg class="w-3 h-3" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"/></svg>
-            Viajero Verificado
+            Correo verificado
+          </span>
+          <span
+            v-else
+            class="inline-flex items-center gap-1 mt-2 bg-white/10 border border-white/25 text-white/90 text-xs px-2.5 py-1 rounded-full"
+          >
+            Cuenta de Viajero
           </span>
         </div>
       </div>
@@ -164,7 +173,7 @@ const errorMsg   = ref('')
 
 const perfil = reactive({
   first_name: '', last_name: '',
-  email: '', fecha_nacimiento: '',
+  email: '', email_verificado: false, fecha_nacimiento: '',
   numero_identidad: '', foto_url: null, foto_portada_url: null,
   numero_telefonico: '',
 })

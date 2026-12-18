@@ -11,7 +11,9 @@ Endpoints:
 
 import csv
 import io
+from datetime import date
 from decimal import Decimal
+from xml.sax.saxutils import escape
 
 from django.http import HttpResponse
 from django.db.models import Sum, Q
@@ -42,6 +44,24 @@ from .models import Venta, Detalles_Venta, Agencia, Proveedor, Productos, Paquet
 # ─── Tasa de comisión de la plataforma (%) ────────────────────────────────────
 COMISION_PLATAFORMA = Decimal("8.00")   # 8 % sobre ventas brutas
 
+ESTADOS_DISPONIBLES = ["Entregado", "Realizado", "Completado"]
+ESTADOS_PENDIENTES = [
+    "Confirmado",
+    "Enviado",
+    "En Tránsito",
+    "Llegó",
+    "Pendiente de Empaque",
+    "Procesando",
+    "Pendiente",
+]
+ESTADOS_REEMBOLSO = ["Cancelado", "Reembolsado", "Devuelto", "Rechazado", "Reembolso"]
+
+
+def _safe_cell(val):
+    if isinstance(val, str) and val.lstrip().startswith(("=", "+", "-", "@", "\t", "\r")):
+        return f"'{val}"
+    return val
+
 
 def _get_user_item_info(user):
     """Devuelve la empresa, rol e IDs de sus productos/paquetes."""
@@ -65,17 +85,31 @@ def _calcular_saldos(user):
     Calcula los saldos reales de la billetera virtual.
     """
     empresa, rol, item_ids = _get_user_item_info(user)
+    retiros_pagados = (
+        SolicitudRetiro.objects.filter(usuario=user, estado='Pagado')
+        .aggregate(total=Sum('monto'))['total']
+        or Decimal('0')
+    )
     if not empresa or not item_ids:
         return {
-            "saldo_total": 0.0, "saldo_disponible": 0.0, "saldo_pendiente": 0.0,
-            "bruto_total": 0.0, "comision_total": 0.0, "comision_porcentaje": float(COMISION_PLATAFORMA),
-            "desglose_comision": {"sobre_completado": 0.0, "sobre_pendiente": 0.0},
-            "metodos_retiro": _get_metodos_default()
+            "saldo_total": Decimal('0'),
+            "saldo_comprometido": Decimal('0'),
+            "saldo_por_recuperar": Decimal('0'),
+            "saldo_disponible": Decimal('0'),
+            "saldo_pendiente": Decimal('0'),
+            "retiros_realizados": retiros_pagados,
+            "bruto_total": 0.0,
+            "comision_total": 0.0,
+            "comision_porcentaje": float(COMISION_PLATAFORMA),
+            "desglose_comision": {
+                "porcentaje": float(COMISION_PLATAFORMA),
+                "descripcion": "Comisión de plataforma Amazonia Viva (8%)",
+                "sobre_completado": 0.0,
+                "sobre_pendiente": 0.0,
+                "total": 0.0,
+            },
+            "metodos_retiro": _get_metodos_default(),
         }
-
-    # Definición de estados para liquidación
-    estados_disponibles = ["Entregado", "Llegó", "Realizado", "Completado"]
-    estados_pendientes = ["Confirmado", "Enviado", "En Tránsito", "Pendiente de Empaque", "Procesando", "Pendiente"]
 
     # Filtrar ítems que pertenecen a esta empresa
     qs_items = Detalles_Venta.objects.filter(venta__estado_pago='Pagado')
@@ -90,9 +124,9 @@ def _calcular_saldos(user):
 
     for item in qs_items:
         valor = Decimal(str(item.cantidad)) * Decimal(str(item.precio_unitario))
-        if item.estado in estados_disponibles:
+        if item.estado in ESTADOS_DISPONIBLES:
             bruto_completado += valor
-        elif item.estado in estados_pendientes:
+        elif item.estado in ESTADOS_PENDIENTES:
             bruto_pendiente += valor
 
     comision_completado = (bruto_completado * COMISION_PLATAFORMA / 100).quantize(Decimal("0.01"))
@@ -111,6 +145,7 @@ def _calcular_saldos(user):
         "saldo_por_recuperar": deuda,
         "saldo_disponible": neto_completado,
         "saldo_pendiente": neto_pendiente,
+        "retiros_realizados": retiros_pagados,
         "bruto_total": float(bruto_completado + bruto_pendiente),
         "comision_total": float(comision_completado + comision_pendiente),
         "comision_porcentaje": float(COMISION_PLATAFORMA),
@@ -133,9 +168,24 @@ def _get_metodos_default():
          "descripcion": "Inmediato", "icono": "mobile"},
         {"id": "daviplata", "nombre": "Daviplata",
          "descripcion": "Inmediato", "icono": "mobile"},
-        {"id": "pse", "nombre": "PSE",
-         "descripcion": "1-2 días hábiles", "icono": "pse"},
     ]
+
+
+def _parse_fechas_filtro(request):
+    raw_desde = request.query_params.get("fecha_desde")
+    raw_hasta = request.query_params.get("fecha_hasta")
+    fecha_desde = None
+    fecha_hasta = None
+    try:
+        if raw_desde is not None and str(raw_desde).strip() != "":
+            fecha_desde = date.fromisoformat(str(raw_desde).strip())
+        if raw_hasta is not None and str(raw_hasta).strip() != "":
+            fecha_hasta = date.fromisoformat(str(raw_hasta).strip())
+    except (ValueError, TypeError):
+        raise ValidationError({"error": "Formato de fecha inválido (YYYY-MM-DD)."})
+    if fecha_desde and fecha_hasta and fecha_desde > fecha_hasta:
+        raise ValidationError({"error": "El rango de fechas es inválido (fecha_desde > fecha_hasta)."})
+    return fecha_desde, fecha_hasta
 
 
 def _build_movimientos(user, page=1, page_size=15, filtro_tipo=None,
@@ -143,9 +193,11 @@ def _build_movimientos(user, page=1, page_size=15, filtro_tipo=None,
     """
     Construye el historial de movimientos filtrado por los ítems del usuario.
     """
+    page = max(1, int(page))
+    page_size = max(1, int(page_size))
     empresa, rol, item_ids = _get_user_item_info(user)
     if not empresa or not item_ids:
-        return {"movimientos": [], "pagination": {"page": 1, "page_size": page_size, "total_count": 0, "total_pages": 1}}
+        return {"movimientos": [], "pagination": {"page": page, "page_size": page_size, "total_count": 0, "total_pages": 1}}
 
     # Filtramos ventas que contengan ítems de este usuario
     if rol == "agencia":
@@ -153,7 +205,7 @@ def _build_movimientos(user, page=1, page_size=15, filtro_tipo=None,
     else:
         qs_items = Detalles_Venta.objects.filter(producto__in=item_ids, venta__estado_pago='Pagado')
 
-    #IDs de ventas involucradas
+    # IDs de ventas involucradas
     venta_ids = qs_items.values_list('venta_id', flat=True).distinct()
     qs_ventas = Venta.objects.filter(id__in=venta_ids).order_by("-fecha")
 
@@ -162,8 +214,7 @@ def _build_movimientos(user, page=1, page_size=15, filtro_tipo=None,
     if filtro_fecha_hasta:
         qs_ventas = qs_ventas.filter(fecha__date__lte=filtro_fecha_hasta)
 
-    # Paginación manual inicial para poder filtrar por 'tipo' después de calcular netos
-    # PERO para eficiencia, filtramos estados en BD que correspondan al tipo
+    # Filtramos estados en BD que correspondan al tipo
     if filtro_tipo and filtro_tipo != "todos":
         items_por_tipo = qs_items.filter(estado__in=_get_estados_por_tipo(filtro_tipo))
         v_ids = items_por_tipo.values_list('venta_id', flat=True).distinct()
@@ -177,7 +228,7 @@ def _build_movimientos(user, page=1, page_size=15, filtro_tipo=None,
     movimientos = []
     for v in ventas_page:
         # Calcular el total solo para los ítems de ESTA empresa en ESTA venta
-        res_items = qs_items.filter(venta=v)
+        res_items = qs_items.filter(venta=v).order_by('id')
         if filtro_tipo and filtro_tipo != "todos":
             res_items = res_items.filter(estado__in=_get_estados_por_tipo(filtro_tipo))
 
@@ -194,7 +245,7 @@ def _build_movimientos(user, page=1, page_size=15, filtro_tipo=None,
 
         movimientos.append({
             "id": v.id,
-            "fecha": v.fecha.isoformat(),
+            "fecha": timezone.localtime(v.fecha).isoformat(),
             "concepto": f"Venta #{v.id} — {res_items.count()} ítem(s) propios",
             "tipo": tipo,
             "estado": estado_item,
@@ -217,20 +268,21 @@ def _build_movimientos(user, page=1, page_size=15, filtro_tipo=None,
 
 def _get_estados_por_tipo(tipo):
     if tipo == "ingreso":
-        return ["Entregado", "Llegó", "Realizado", "Completado"]
+        return ESTADOS_DISPONIBLES
     if tipo == "reembolso":
-        return ["Cancelado", "Reembolsado", "Devuelto", "Rechazado", "Reembolso"]
+        return ESTADOS_REEMBOLSO
     if tipo == "pendiente":
-        return ["Confirmado", "Enviado", "En Tránsito", "Pendiente de Empaque", "Procesando", "Pendiente"]
+        return ESTADOS_PENDIENTES
     return []
 
+
 def _tipo_movimiento(estado):
-    ingreso = ["Completado", "Confirmado", "Realizado", "Enviado", "Entregado", "Llegó"]
-    reembolso = ["Cancelado", "Reembolsado", "Devuelto", "Rechazado"]
-    if estado in ingreso:
+    if estado in ESTADOS_DISPONIBLES:
         return "ingreso"
-    if estado in reembolso:
+    if estado in ESTADOS_REEMBOLSO:
         return "reembolso"
+    if estado in ESTADOS_PENDIENTES:
+        return "pendiente"
     return "pendiente"
 
 
@@ -266,19 +318,30 @@ class LiquidacionSaldosView(APIView):
 class SolicitudRetiroSerializer(serializers.Serializer):
     monto = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal('0.01'))
     metodo = serializers.ChoiceField(choices=['transferencia_bancaria', 'nequi', 'daviplata'])
-    datos_bancarios = serializers.DictField(child=serializers.CharField(max_length=150), allow_empty=False)
+    datos_bancarios = serializers.DictField(
+        child=serializers.CharField(max_length=150, allow_blank=True),
+        allow_empty=False,
+    )
 
     def validate(self, attrs):
-        datos = attrs['datos_bancarios']
+        datos = {k: str(v).strip() for k, v in attrs['datos_bancarios'].items()}
         requeridos = ['cuenta', 'titular', 'numero']
         if attrs['metodo'] == 'transferencia_bancaria':
             requeridos += ['banco', 'tipo_cuenta']
-        if any(not datos.get(k, '').strip() for k in requeridos):
+        if any(not datos.get(k) for k in requeridos):
             raise ValidationError({'datos_bancarios': 'Complete los datos del destinatario.'})
-        if attrs['metodo'] != 'transferencia_bancaria' and (not datos['cuenta'].isdigit() or len(datos['cuenta']) != 10):
+        if len(datos['numero']) > 50 or len(datos['cuenta']) > 100 or len(datos['titular']) > 150:
+            raise ValidationError({'datos_bancarios': 'Los datos del destinatario superan la longitud máxima permitida.'})
+        if attrs['metodo'] != 'transferencia_bancaria' and (
+            not (datos['cuenta'].isascii() and datos['cuenta'].isdigit()) or len(datos['cuenta']) != 10
+        ):
             raise ValidationError({'datos_bancarios': 'La billetera requiere un celular de 10 dígitos.'})
-        if attrs['metodo'] == 'transferencia_bancaria' and datos['tipo_cuenta'] not in ['ahorros', 'corriente']:
-            raise ValidationError({'datos_bancarios': 'Tipo de cuenta inválido.'})
+        if attrs['metodo'] == 'transferencia_bancaria':
+            if len(datos['banco']) > 100 or len(datos['tipo_cuenta']) > 50:
+                raise ValidationError({'datos_bancarios': 'El banco o tipo de cuenta supera la longitud máxima permitida.'})
+            if datos['tipo_cuenta'] not in ['ahorros', 'corriente']:
+                raise ValidationError({'datos_bancarios': 'Tipo de cuenta inválido.'})
+        attrs['datos_bancarios'] = datos
         return attrs
 
 
@@ -298,14 +361,32 @@ class SolicitarRetiroView(APIView):
             if data['monto'] > Decimal(str(disponible)):
                 raise ValidationError({'error': 'Saldo insuficiente.'})
             datos = data['datos_bancarios']
-            solicitud = SolicitudRetiro.objects.create(usuario=request.user, monto=data['monto'],
-                metodo=data['metodo'], banco=datos.get('banco', ''), cuenta=datos['cuenta'],
-                tipo_cuenta=datos.get('tipo_cuenta', ''), titular=datos['titular'],
-                numero_documento=datos['numero'], referencia=f'RET-{uuid4()}', estado='Pendiente')
+            solicitud = SolicitudRetiro.objects.create(
+                usuario=request.user,
+                monto=data['monto'],
+                metodo=data['metodo'],
+                banco=datos.get('banco', ''),
+                cuenta=datos['cuenta'],
+                tipo_cuenta=datos.get('tipo_cuenta', ''),
+                titular=datos['titular'],
+                numero_documento=datos['numero'],
+                referencia=f'RET-{uuid4()}',
+                estado='Pendiente',
+            )
             CambioEstadoRetiro.objects.create(solicitud=solicitud, anterior='', nuevo='Pendiente', actor=request.user)
-        return Response({'mensaje': 'Solicitud registrada.', 'referencia': solicitud.referencia,
-            'monto': str(solicitud.monto), 'metodo': solicitud.metodo, 'estado': solicitud.estado,
-            'fecha_solicitud': solicitud.fecha_solicitud.isoformat()}, status=201)
+        return Response(
+            {
+                'mensaje': 'Solicitud registrada.',
+                'referencia': solicitud.referencia,
+                'monto': str(solicitud.monto),
+                'metodo': solicitud.metodo,
+                'estado': solicitud.estado,
+                'fecha_solicitud': timezone.localtime(solicitud.fecha_solicitud).isoformat(),
+                'estimado': _tiempo_estimado(solicitud.metodo),
+            },
+            status=201,
+        )
+
 
 class RetirosView(APIView):
     """GET /api/liquidacion/retiros/ — Historial de retiros."""
@@ -320,7 +401,7 @@ class RetirosView(APIView):
                 "metodo": r.metodo,
                 "referencia": r.referencia,
                 "estado": r.estado,
-                "fecha": r.fecha_solicitud.isoformat(),
+                "fecha": timezone.localtime(r.fecha_solicitud).isoformat(),
                 "banco": r.banco,
                 "cuenta": r.cuenta,
             }
@@ -328,12 +409,12 @@ class RetirosView(APIView):
         ]
         return Response(data)
 
+
 def _tiempo_estimado(metodo):
     tiempos = {
         "transferencia_bancaria": "3-5 días hábiles",
         "nequi": "Inmediato (máx. 2 horas)",
         "daviplata": "Inmediato (máx. 2 horas)",
-        "pse": "1-2 días hábiles",
     }
     return tiempos.get(metodo, "3-5 días hábiles")
 
@@ -343,11 +424,16 @@ class MovimientosView(APIView):
     permission_classes = [IsEmpresa]
 
     def get(self, request):
-        page = int(request.query_params.get("page", 1))
-        page_size = int(request.query_params.get("page_size", 15))
+        try:
+            page = int(request.query_params.get("page", 1))
+            page_size = int(request.query_params.get("page_size", 15))
+        except (ValueError, TypeError):
+            raise ValidationError({"error": "Parámetros de paginación inválidos."})
+        if page < 1 or page_size < 1 or page_size > 100:
+            raise ValidationError({"error": "Parámetros de paginación inválidos."})
+
         filtro_tipo = request.query_params.get("tipo", "todos")
-        fecha_desde = request.query_params.get("fecha_desde", None)
-        fecha_hasta = request.query_params.get("fecha_hasta", None)
+        fecha_desde, fecha_hasta = _parse_fechas_filtro(request)
 
         data = _build_movimientos(
             user=request.user,
@@ -366,8 +452,7 @@ class ExportarMovimientosView(APIView):
 
     def get(self, request):
         filtro_tipo = request.query_params.get("tipo", "todos")
-        fecha_desde = request.query_params.get("fecha_desde", None)
-        fecha_hasta = request.query_params.get("fecha_hasta", None)
+        fecha_desde, fecha_hasta = _parse_fechas_filtro(request)
         formato = request.query_params.get("formato", "csv").lower()
 
         # Traemos todos sin paginación
@@ -384,9 +469,19 @@ class ExportarMovimientosView(APIView):
         nombre_empresa = "Empresa"
         if empresa:
             if rol == "agencia":
-                nombre_empresa = getattr(empresa, 'nombre_agencia', 'Agencia Sin Nombre')
+                nombre_empresa = (
+                    getattr(empresa, 'nombre_agencia', None)
+                    or request.user.first_name
+                    or request.user.username
+                    or 'Agencia Sin Nombre'
+                )
             else:
-                nombre_empresa = getattr(empresa, 'nombre_proveedor', 'Proveedor Sin Nombre')
+                nombre_empresa = (
+                    getattr(empresa, 'nombre_empresa', None)
+                    or request.user.first_name
+                    or request.user.username
+                    or 'Proveedor Sin Nombre'
+                )
 
         if formato == "xls" or formato == "excel":
             return self._exportar_xls(data, nombre_empresa)
@@ -404,22 +499,28 @@ class ExportarMovimientosView(APIView):
         ])
         for m in data["movimientos"]:
             writer.writerow([
-                m["referencia"], m["fecha"], m["concepto"], m["tipo"].capitalize(),
-                m["estado"], m["monto_bruto"], m["comision"], m["monto_neto"]
+                _safe_cell(m["referencia"]),
+                _safe_cell(m["fecha"]),
+                _safe_cell(m["concepto"]),
+                _safe_cell(m["tipo"].capitalize()),
+                _safe_cell(m["estado"]),
+                m["monto_bruto"],
+                m["comision"],
+                m["monto_neto"],
             ])
-        
+
         # Totales
         movs = data["movimientos"]
         writer.writerow([])
-        writer.writerow(["TOTALES", "", "", "", "", 
+        writer.writerow(["TOTALES", "", "", "", "",
                          sum(m['monto_bruto'] for m in movs),
                          sum(m['comision'] for m in movs),
                          sum(m['monto_neto'] for m in movs)])
 
-        filename = f"movimientos_{timezone.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        filename = f"movimientos_{timezone.localtime().strftime('%Y%m%d_%H%M%S')}.csv"
         response = HttpResponse(output.getvalue(), content_type="text/csv; charset=utf-8")
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
-        response.content = b"\xef\xbb\xbf" + response.content # BOM
+        response.content = b"\xef\xbb\xbf" + response.content  # BOM
         return response
 
     def _exportar_xls(self, data, nombre_empresa):
@@ -429,7 +530,7 @@ class ExportarMovimientosView(APIView):
 
         # Título
         ws.merge_cells('A1:H1')
-        ws['A1'] = f"Reporte de Movimientos - {nombre_empresa}"
+        ws['A1'] = _safe_cell(f"Reporte de Movimientos - {nombre_empresa}")
         ws['A1'].font = Font(size=14, bold=True, color="10B981")
         ws['A1'].alignment = Alignment(horizontal='center')
 
@@ -438,7 +539,7 @@ class ExportarMovimientosView(APIView):
         ws.append(headers)
         header_fill = PatternFill(start_color="10B981", end_color="10B981", fill_type="solid")
         header_font = Font(bold=True, color="FFFFFF")
-        
+
         for cell in ws[2]:
             cell.fill = header_fill
             cell.font = header_font
@@ -447,8 +548,14 @@ class ExportarMovimientosView(APIView):
         # Datos
         for m in data["movimientos"]:
             ws.append([
-                m["referencia"], m["fecha"][:10], m["concepto"], m["tipo"].capitalize(),
-                m["estado"], m["monto_bruto"], m["comision"], m["monto_neto"]
+                _safe_cell(m["referencia"]),
+                _safe_cell(m["fecha"][:10]),
+                _safe_cell(m["concepto"]),
+                _safe_cell(m["tipo"].capitalize()),
+                _safe_cell(m["estado"]),
+                m["monto_bruto"],
+                m["comision"],
+                m["monto_neto"],
             ])
 
         # Totales
@@ -468,8 +575,8 @@ class ExportarMovimientosView(APIView):
         output = io.BytesIO()
         wb.save(output)
         output.seek(0)
-        
-        filename = f"movimientos_{timezone.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+
+        filename = f"movimientos_{timezone.localtime().strftime('%Y%m%d_%H%M%S')}.xlsx"
         response = HttpResponse(output.read(), content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
         return response
@@ -481,22 +588,22 @@ class ExportarMovimientosView(APIView):
         elements = []
 
         # Título
-        elements.append(Paragraph(f"<font size=16 color='#10B981'><b>Amazonia Viva - Liquidación</b></font>", styles['Title']))
-        elements.append(Paragraph(f"<b>Empresa:</b> {nombre_empresa}", styles['Normal']))
-        elements.append(Paragraph(f"<b>Fecha de reporte:</b> {timezone.now().strftime('%Y-%m-%d %H:%M')}", styles['Normal']))
+        elements.append(Paragraph("<font size=16 color='#10B981'><b>Amazonia Viva - Liquidación</b></font>", styles['Title']))
+        elements.append(Paragraph(f"<b>Empresa:</b> {escape(str(nombre_empresa))}", styles['Normal']))
+        elements.append(Paragraph(f"<b>Fecha de reporte:</b> {timezone.localtime().strftime('%Y-%m-%d %H:%M')}", styles['Normal']))
         elements.append(Spacer(1, 20))
 
         # Tabla
         table_data = [["Ref", "Fecha", "Concepto", "Tipo", "Estado", "Bruto", "Comisión", "Neto"]]
         for m in data["movimientos"]:
             table_data.append([
-                m["referencia"], m["fecha"][:10], Paragraph(m["concepto"], styles['Normal']),
+                m["referencia"], m["fecha"][:10], Paragraph(escape(str(m["concepto"])), styles['Normal']),
                 m["tipo"], m["estado"], f"${m['monto_bruto']:,.0f}", f"${m['comision']:,.0f}", f"${m['monto_neto']:,.0f}"
             ])
-        
+
         # Fila de totales
         movs = data["movimientos"]
-        table_data.append(["TOTALES", "", "", "", "", 
+        table_data.append(["TOTALES", "", "", "", "",
                            f"${sum(m['monto_bruto'] for m in movs):,.0f}",
                            f"${sum(m['comision'] for m in movs):,.0f}",
                            f"${sum(m['monto_neto'] for m in movs):,.0f}"])
@@ -511,15 +618,15 @@ class ExportarMovimientosView(APIView):
             ('BOTTOMPADDING', (0, 0), (-1, 0), 12),
             ('BACKGROUND', (0, 1), (-1, -1), colors.white),
             ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
-            ('ALIGN', (2, 1), (2, -1), 'LEFT'), # Concepto alineado a la izquierda
-            ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'), # Totales en negrita
+            ('ALIGN', (2, 1), (2, -1), 'LEFT'),  # Concepto alineado a la izquierda
+            ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),  # Totales en negrita
         ]))
         elements.append(table)
 
         doc.build(elements)
         buffer.seek(0)
 
-        filename = f"movimientos_{timezone.now().strftime('%Y%m%d_%H%M%S')}.pdf"
+        filename = f"movimientos_{timezone.localtime().strftime('%Y%m%d_%H%M%S')}.pdf"
         response = HttpResponse(buffer.read(), content_type="application/pdf")
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
         return response

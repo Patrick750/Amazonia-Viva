@@ -46,20 +46,32 @@
     <!-- ÁREA DE TRABAJO -->
     <div class="flex-1 overflow-y-auto bg-[#050a09]">
       <div class="max-w-[1400px] mx-auto p-8 pt-10">
-        
+
+        <div v-if="loading" class="py-24 flex flex-col items-center justify-center gap-4 text-white/60">
+          <div class="w-10 h-10 rounded-full border-2 border-[#00f5d4]/30 border-t-[#00f5d4] animate-spin"></div>
+          <p class="text-xs font-black uppercase tracking-[0.25em]">Cargando logística...</p>
+        </div>
+
+        <div v-else-if="error" role="alert" class="py-20 text-center glass-card rounded-[32px] border border-rose-500/20 px-6 space-y-4">
+          <p class="text-sm font-bold text-rose-400">{{ error }}</p>
+          <button type="button" @click="fetchGestionReservas" class="px-6 py-3 rounded-2xl bg-[#00f5d4] text-[#050a09] text-xs font-black uppercase tracking-widest hover:opacity-90 transition-opacity">
+            Reintentar
+          </button>
+        </div>
+
         <!-- === SECCIÓN: RESERVADOS / RECHAZADOS / PROVEEDOR TABS === -->
-        <section v-if="currentTab !== 'cancelaciones'" class="space-y-6">
+        <section v-else-if="currentTab !== 'cancelaciones'" class="space-y-6">
           
           <!-- BREADCRUMBS PREMIUM -->
           <nav class="flex flex-wrap items-center gap-2 md:gap-4 text-[9px] md:text-[10px] font-black uppercase tracking-[0.2em] text-white/20 mb-8 md:mb-10 pb-4 border-b border-white/5">
-            <button @click="backToLevel(1)" 
+            <button type="button" @click="backToLevel(1)" 
               :class="navigationLevel === 1 ? 'text-[#00f5d4]' : 'hover:text-white/60'"
               class="transition-colors shrink-0"
             >
               LOGÍSTICA
             </button>
             <span v-if="navigationLevel >= 2" class="text-white/5 shrink-0">/</span>
-            <button v-if="navigationLevel >= 2" @click="backToLevel(2)" 
+            <button v-if="navigationLevel >= 2" type="button" @click="backToLevel(2)" 
               :class="navigationLevel === 2 ? 'text-[#00f5d4]' : 'hover:text-white/60'"
               class="transition-colors max-w-[120px] md:max-w-[200px] truncate"
             >
@@ -85,8 +97,12 @@
           <!-- NIVEL 1: PAQUETES -->
           <div v-if="navigationLevel === 1" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8 items-start">
             <div v-for="(grupo, idx) in reservasFiltradas" :key="grupo?.paquete?.id" 
+              role="button"
+              tabindex="0"
               @click="selectPackage(grupo)"
-              class="group bg-zinc-900/40 rounded-[32px] p-5 backdrop-blur-sm border border-white/5 hover:border-[#00f5d4]/20 transition-all duration-700 hover:-translate-y-2 flex flex-col animate-fade-in shadow-2xl"
+              @keydown.enter.prevent="selectPackage(grupo)"
+              @keydown.space.prevent="selectPackage(grupo)"
+              class="group cursor-pointer bg-zinc-900/40 rounded-[32px] p-5 backdrop-blur-sm border border-white/5 hover:border-[#00f5d4]/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00f5d4] transition-all duration-700 hover:-translate-y-2 flex flex-col animate-fade-in shadow-2xl"
               :style="{ animationDelay: (idx * 0.03) + 's' }"
             >
               <!-- MARCO INDEPENDIENTE PARA LA IMAGEN (TEMA OSCURO) -->
@@ -144,18 +160,22 @@
 
 
             <!-- Empty State -->
-            <div v-if="reservasFiltradas.length === 0" class="col-span-full py-24 text-center border-2 border-dashed border-slate-100 rounded-2xl bg-slate-50/20">
-              <svg class="w-12 h-12 text-slate-200 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0a2 2 0 01-2 2H6a2 2 0 01-2-2m16 0l-8 4-8-4"/></svg>
-              <h3 class="text-lg font-bold text-slate-700">Sin actividad registrada</h3>
-              <p class="text-xs text-slate-400 mt-2 font-medium">No se encontraron {{ labels.unitPlural.toLowerCase() }} en el estado actual.</p>
+            <div v-if="reservasFiltradas.length === 0" class="col-span-full py-24 text-center glass-card border-2 border-dashed border-white/10 rounded-2xl">
+              <svg class="w-12 h-12 text-white/20 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0a2 2 0 01-2 2H6a2 2 0 01-2-2m16 0l-8 4-8-4"/></svg>
+              <h3 class="text-lg font-bold text-white/70">Sin actividad registrada</h3>
+              <p class="text-xs text-white/40 mt-2 font-medium">No se encontraron {{ labels.unitPlural.toLowerCase() }} en el estado actual.</p>
             </div>
           </div>
 
           <!-- NIVEL 2: CALENDARIO DE SALIDAS (GLASS CARDS) -->
           <div v-else-if="navigationLevel === 2 && selectedPackage" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
              <div v-for="(fechaObj, idx) in (selectedPackage?.reservasPorFecha || [])" :key="fechaObj?.fecha"
+                role="button"
+                tabindex="0"
                 @click="selectDate(fechaObj)"
-                class="group relative glass-card p-6 rounded-[24px] transition-all duration-500 cursor-pointer flex items-center justify-between animate-fade-in hover:emerald-glow-active"
+                @keydown.enter.prevent="selectDate(fechaObj)"
+                @keydown.space.prevent="selectDate(fechaObj)"
+                class="group relative glass-card p-6 rounded-[24px] transition-all duration-500 cursor-pointer flex items-center justify-between animate-fade-in hover:emerald-glow-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00f5d4]"
                 :style="{ animationDelay: (idx * 0.02) + 's' }"
               >
                 <div class="flex items-center gap-6">
@@ -223,7 +243,8 @@
                   </select>
                 </div>
 
-                <button 
+                <button
+                  type="button"
                   @click="ejecutarDescarga"
                   :disabled="!exportFormat"
                   class="bg-[#00f5d4] text-[#050a09] px-8 py-3 rounded-2xl text-[10px] font-black uppercase tracking-[0.2em] hover:scale-105 active:scale-95 disabled:opacity-20 transition-all shadow-[0_0_20px_rgba(0,245,212,0.3)]"
@@ -232,8 +253,9 @@
                 </button>
                 <div class="h-10 w-px bg-white/5 mx-2 hidden lg:block" v-if="userRole === 'agencia'"></div>
 
-                <button 
+                <button
                   v-if="userRole === 'agencia'"
+                  type="button"
                   @click="abrirConfirmarAnularSalida"
                   class="px-6 py-3 rounded-2xl text-[10px] font-black uppercase tracking-[0.2em] text-rose-500 border border-rose-500/20 hover:bg-rose-500 hover:text-white transition-all duration-500"
                 >
@@ -285,13 +307,16 @@
                     <p class="text-[9px] font-black text-white/20 uppercase tracking-[0.2em]">Contacto</p>
                     <p class="text-xs font-bold text-white/60 tracking-wide">{{ turista.contacto !== 'N/A' ? turista.contacto : 'SECURE_REG' }}</p>
                   </div>
-                  
+
                   <!-- PRODUCTO ESPECÍFICO (PARA PROVEEDORES) -->
                   <div v-if="userRole === 'proveedor'" class="space-y-2 border-l border-white/5 pl-8">
                     <p class="text-[9px] font-black text-[#00f5d4]/40 uppercase tracking-[0.2em]">Producto / Cantidad</p>
                     <p class="text-xs font-bold text-white/80 leading-tight">
                       {{ turista.producto_nombre }} 
                       <span class="ml-2 px-2 py-0.5 bg-[#00f5d4]/10 text-[#00f5d4] rounded text-[10px] font-black">x{{ turista.cupos }}</span>
+                    </p>
+                    <p v-if="turista.envio?.ciudad || turista.envio?.direccion" class="text-[11px] text-white/50">
+                      {{ [turista.envio?.ciudad, turista.envio?.direccion, turista.envio?.apto].filter(Boolean).join(' · ') }}
                     </p>
                   </div>
 
@@ -306,25 +331,43 @@
                   <div class="flex items-center gap-3">
                     <!-- ACCIONES DE PEDIDO (SOLO PROVEEDOR) -->
                     <div v-if="userRole === 'proveedor' && currentTab !== 'anulados'" class="flex items-center gap-3">
-                      <button v-if="turista.estado === 'Pendiente de Empaque' || turista.estado === 'Confirmado'"
+                      <button v-if="turista.estado === 'Pendiente de Empaque'"
+                        type="button"
                         @click.stop="actualizarEstadoPedido(turista, 'Enviado')"
                         class="px-4 py-3 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded-2xl text-[9px] font-black uppercase hover:bg-emerald-500 hover:text-white transition-all shadow-lg"
                       >
                         Enviar
                       </button>
+                      <button v-if="turista.estado === 'Pendiente de Empaque'"
+                        type="button"
+                        @click.stop="rechazarPedidoProveedor(turista)"
+                        class="px-4 py-3 bg-rose-500/10 text-rose-400 border border-rose-500/20 rounded-2xl text-[9px] font-black uppercase hover:bg-rose-500 hover:text-white transition-all shadow-lg"
+                      >
+                        Rechazar
+                      </button>
                       <button v-if="turista.estado === 'Enviado'"
+                        type="button"
                         @click.stop="actualizarEstadoPedido(turista, 'En Tránsito')"
                         class="px-4 py-3 bg-blue-500/10 text-blue-400 border border-blue-500/20 rounded-2xl text-[9px] font-black uppercase hover:bg-blue-500 hover:text-white transition-all shadow-lg"
                       >
                         En Tránsito
                       </button>
                       <button v-if="turista.estado === 'En Tránsito'"
+                        type="button"
+                        @click.stop="actualizarEstadoPedido(turista, 'Llegó')"
+                        class="px-4 py-3 bg-teal-500/10 text-teal-400 border border-teal-500/20 rounded-2xl text-[9px] font-black uppercase hover:bg-teal-500 hover:text-white transition-all shadow-lg"
+                      >
+                        Marcar Llegó
+                      </button>
+                      <button v-if="turista.estado === 'Llegó'"
+                        type="button"
                         @click.stop="actualizarEstadoPedido(turista, 'Entregado')"
                         class="px-4 py-3 bg-amber-500/10 text-amber-400 border border-amber-500/20 rounded-2xl text-[9px] font-black uppercase hover:bg-amber-500 hover:text-white transition-all shadow-lg"
                       >
                         Entregar
                       </button>
                       <button v-if="turista.estado === 'Entregado'"
+                        type="button"
                         @click.stop="actualizarEstadoPedido(turista, 'Devuelto')"
                         class="px-4 py-3 bg-rose-500/10 text-rose-400 border border-rose-500/20 rounded-2xl text-[9px] font-black uppercase hover:bg-rose-500 hover:text-white transition-all shadow-lg"
                       >
@@ -334,6 +377,7 @@
 
                     <!-- ACCIONES DE AGENCIA -->
                     <button v-if="userRole === 'agencia' && currentTab === 'reservados' && !['Cancelado', 'Rechazado'].includes(turista.estado)" 
+                      type="button"
                       @click="abrirConfirmarAnulacion(turista)" 
                       class="h-12 px-6 flex items-center gap-3 bg-white/5 text-white/40 hover:bg-rose-500/10 hover:text-rose-500 border border-white/10 hover:border-rose-500/30 rounded-2xl transition-all font-black text-[10px] uppercase tracking-widest"
                     >
@@ -346,8 +390,8 @@
               </div>
 
               <!-- Vacío en Nivel 3 -->
-              <div v-if="selectedDateGroup?.turistas.length === 0" class="py-20 text-center bg-slate-50 border border-dashed border-slate-200 rounded-2xl">
-                 <p class="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">Cámara de pasajeros vacía</p>
+              <div v-if="selectedDateGroup?.turistas.length === 0" class="py-20 text-center glass-card border border-dashed border-white/10 rounded-2xl">
+                 <p class="text-[10px] font-black text-white/40 uppercase tracking-[0.2em]">Cámara de pasajeros vacía</p>
               </div>
             </div>
           </div>
@@ -378,7 +422,9 @@
                     </td>
                     <td class="px-8 py-6">
                       <p class="font-black text-white text-sm tracking-tight uppercase">{{ cancelado.paquete_nombre }}</p>
-                      <span class="text-[8px] text-rose-500 font-black uppercase tracking-widest mt-1 block">REVERSED_FUNDS</span>
+                      <span class="text-[8px] text-rose-500 font-black uppercase tracking-widest mt-1 block">
+                        {{ ['Rechazado', 'Reembolso', 'Reembolsado'].includes(cancelado.estado) || ['Agencia', 'Pasarela'].includes(cancelado.cancelado_por) ? 'REEMBOLSO 100%' : 'CANCELADO POR TURISTA · VER POLÍTICA' }}
+                      </span>
                     </td>
                     <td class="px-8 py-6 text-center">
                       <span class="text-[10px] font-black text-white bg-white/5 border border-white/10 px-4 py-2 rounded-xl uppercase tracking-widest">{{ formatDate(cancelado.fecha_salida) }}</span>
@@ -387,8 +433,18 @@
                        <span class="text-[10px] font-bold text-white/40 uppercase tracking-widest">{{ formatDate(cancelado.fecha_cancelacion) }}</span>
                     </td>
                     <td class="px-8 py-6 text-right text-rose-500">
-                      <span class="text-[10px] font-black uppercase tracking-widest block mb-1">TOTAL_REFUND</span>
-                      <span class="font-black text-lg tracking-tighter">COP {{ formatCurrency(cancelado.monto_reembolso) }}</span>
+                      <span class="text-[10px] font-black uppercase tracking-widest block mb-1">
+                        {{ ['Rechazado', 'Reembolso', 'Reembolsado'].includes(cancelado.estado) || ['Agencia', 'Pasarela'].includes(cancelado.cancelado_por) ? 'REEMBOLSO 100%' : 'REEMBOLSO SEGÚN POLÍTICA' }}
+                      </span>
+                      <span
+                        v-if="cancelado.monto_reembolso !== null && cancelado.monto_reembolso !== undefined"
+                        class="font-black text-lg tracking-tighter"
+                      >
+                        COP {{ formatCurrency(cancelado.monto_reembolso) }}
+                      </span>
+                      <span v-else class="font-black text-sm uppercase tracking-wider text-amber-400">
+                        Por conciliar
+                      </span>
                     </td>
                   </tr>
                 </tbody>
@@ -410,8 +466,18 @@
                     <p class="text-[8px] text-white/20 uppercase font-bold mt-1">EJECUCIÓN: {{ formatDate(cancelado.fecha_cancelacion) }}</p>
                  </div>
                  <div class="flex justify-between items-center border-t border-white/5 pt-4 relative z-10">
-                    <span class="text-[8px] font-black text-rose-500 uppercase tracking-[0.2em]">REEMBOLSO 100%</span>
-                    <span class="font-black text-rose-500 text-base tracking-tighter">COP {{ formatCurrency(cancelado.monto_reembolso) }}</span>
+                    <span class="text-[8px] font-black text-rose-500 uppercase tracking-[0.2em]">
+                      {{ ['Rechazado', 'Reembolso', 'Reembolsado'].includes(cancelado.estado) || ['Agencia', 'Pasarela'].includes(cancelado.cancelado_por) ? 'REEMBOLSO 100%' : 'CANCELADO POR TURISTA · VER POLÍTICA' }}
+                    </span>
+                    <span
+                      v-if="cancelado.monto_reembolso !== null && cancelado.monto_reembolso !== undefined"
+                      class="font-black text-rose-500 text-base tracking-tighter"
+                    >
+                      COP {{ formatCurrency(cancelado.monto_reembolso) }}
+                    </span>
+                    <span v-else class="font-black text-amber-400 text-xs uppercase tracking-wider">
+                      Según política
+                    </span>
                  </div>
               </div>
            </div>
@@ -430,7 +496,15 @@
 
     <!-- MODAL DE CONFIRMACIÓN (GLASSMOPRHISM RED) -->
     <transition name="fade">
-            <div v-if="cancelModal.isOpen" class="fixed inset-0 z-[100] flex items-center justify-center p-4 md:p-6 bg-black/60 backdrop-blur-xl">
+      <div
+        v-if="cancelModal.isOpen"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cancel-modal-title"
+        tabindex="-1"
+        @keydown.esc="closeCancelModal"
+        class="fixed inset-0 z-[100] flex items-center justify-center p-4 md:p-6 bg-black/60 backdrop-blur-xl"
+      >
         <div class="glass-card rounded-[32px] md:rounded-[40px] shadow-[0_0_50px_rgba(0,0,0,0.5)] w-full max-w-md overflow-hidden animate-zoom-in border-white/10">
           <div class="p-6 md:p-10 text-center relative z-10">
              <div class="absolute -top-10 -left-10 w-32 h-32 bg-rose-500/10 rounded-full blur-3xl pointer-events-none"></div>
@@ -439,7 +513,7 @@
                <svg class="w-8 h-8 md:w-10 md:h-10" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
             </div>
             
-            <h3 class="text-xl md:text-2xl font-black text-white mb-2 uppercase tracking-tighter">RECHAZO TÉCNICO</h3>
+            <h3 id="cancel-modal-title" class="text-xl md:text-2xl font-black text-white mb-2 uppercase tracking-tighter">RECHAZO TÉCNICO</h3>
             <p class="text-[10px] md:text-[11px] text-rose-500 font-black uppercase tracking-[0.15em] mb-8 md:mb-12 animate-pulse">
               ⚠️ ADVERTENCIA: DEVOLUCIÓN OBLIGATORIA DEL 100%
             </p>
@@ -461,10 +535,11 @@
             </div>
             
             <div class="flex flex-col sm:flex-row gap-3 md:gap-4">
-              <button @click="closeCancelModal" class="order-2 sm:order-1 flex-1 px-6 md:px-8 py-4 md:py-5 rounded-2xl text-[9px] md:text-[10px] font-black uppercase tracking-widest text-white/30 hover:bg-white/5 transition-all">
+              <button type="button" @click="closeCancelModal" class="order-2 sm:order-1 flex-1 px-6 md:px-8 py-4 md:py-5 rounded-2xl text-[9px] md:text-[10px] font-black uppercase tracking-widest text-white/30 hover:bg-white/5 transition-all">
                 ABORTAR
               </button>
               <button 
+                type="button"
                 @click="confirmarAnulacion" 
                 :disabled="cancelModal.isProcessing"
                 class="order-1 sm:order-2 flex-1 px-6 md:px-8 py-4 md:py-5 bg-rose-600 hover:bg-rose-500 text-white rounded-2xl text-[9px] md:text-[10px] font-black uppercase tracking-[0.2em] shadow-2xl shadow-rose-900/20 transition-all flex items-center justify-center gap-2"
@@ -479,7 +554,15 @@
     </transition>
     <!-- MODAL DE ANULACIÓN MASIVA (CRITICAL) -->
     <transition name="fade">
-            <div v-if="cancelSalidaModal.isOpen" class="fixed inset-0 z-[110] flex items-center justify-center p-4 md:p-6 bg-black/80 backdrop-blur-2xl">
+      <div
+        v-if="cancelSalidaModal.isOpen"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cancel-salida-modal-title"
+        tabindex="-1"
+        @keydown.esc="closeCancelSalidaModal"
+        class="fixed inset-0 z-[110] flex items-center justify-center p-4 md:p-6 bg-black/80 backdrop-blur-2xl"
+      >
         <div class="glass-card rounded-[32px] md:rounded-[48px] shadow-2xl w-full max-w-lg overflow-hidden animate-zoom-in border-rose-500/20">
           <div class="p-6 md:p-12 text-center text-white relative z-10">
              <div class="absolute inset-0 bg-gradient-to-b from-rose-500/5 to-transparent pointer-events-none"></div>
@@ -488,7 +571,7 @@
                <svg class="w-10 h-10 md:w-12 md:h-12" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
             </div>
             
-            <h3 class="text-2xl md:text-3xl font-black tracking-tighter mb-2 uppercase">¡ALERTA_CRÍTICA!</h3>
+            <h3 id="cancel-salida-modal-title" class="text-2xl md:text-3xl font-black tracking-tighter mb-2 uppercase">¡ALERTA_CRÍTICA!</h3>
             <p class="text-[10px] md:text-[11px] font-black text-rose-500 uppercase tracking-[0.4em] mb-8 md:mb-12">Anulación Masiva de Operación</p>
 
             <div class="bg-white/5 rounded-[24px] md:rounded-[32px] p-6 md:p-10 text-left space-y-4 md:space-y-6 mb-8 md:mb-12 border border-white/10 shadow-inner">
@@ -517,10 +600,11 @@
             </div>
             
             <div class="flex flex-col sm:flex-row gap-3 md:gap-4">
-              <button @click="closeCancelSalidaModal" class="order-2 sm:order-1 flex-1 px-6 md:px-10 py-4 md:py-6 rounded-2xl md:rounded-3xl text-[9px] md:text-[10px] font-black uppercase tracking-widest text-white/40 hover:bg-white/5 transition-all outline-none">
+              <button type="button" @click="closeCancelSalidaModal" class="order-2 sm:order-1 flex-1 px-6 md:px-10 py-4 md:py-6 rounded-2xl md:rounded-3xl text-[9px] md:text-[10px] font-black uppercase tracking-widest text-white/40 hover:bg-white/5 transition-all outline-none">
                 ABORTAR
               </button>
               <button 
+                type="button"
                 @click="confirmarAnularSalida" 
                 :disabled="cancelSalidaModal.isProcessing"
                 class="order-1 sm:order-2 flex-1 px-6 md:px-10 py-4 md:py-6 bg-rose-600 hover:bg-rose-500 text-white rounded-2xl md:rounded-3xl text-[9px] md:text-[10px] font-black uppercase tracking-[0.2em] shadow-[0_20px_40px_rgba(225,29,72,0.3)] transition-all flex items-center justify-center gap-3"
@@ -540,6 +624,9 @@
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
 import axios from '@/api/axios'
+import { useNotificacion } from '@/composables/useNotificacion'
+
+const { mostrarNotificacion } = useNotificacion()
 
 // --- RECURSOS DINÁMICOS ---
 const paquetesRaw = ref([])
@@ -569,7 +656,7 @@ const tabs = computed(() => {
   ]
 })
 // --- DETECCIÓN DE ROL ---
-const userRole = ref(localStorage.getItem('rol') || 'agencia')
+const userRole = ref((localStorage.getItem('rol') || 'agencia').toLowerCase())
 
 const currentTab = ref(userRole.value === 'proveedor' ? 'pendientes' : 'reservados')
 const navigationLevel = ref(1)
@@ -590,15 +677,14 @@ const reservasAgrupadas = computed(() => {
     const allData = [...reservasAgrupadasRaw.value, ...rechazadosAgrupadasRaw.value]
 
     const tabStateMap = {
-      pendientes: ['Pendiente de Empaque', 'Confirmado'],
-      encamino: ['Enviado', 'En Tránsito'],
+      pendientes: ['Pendiente de Empaque'],
+      encamino: ['Enviado', 'En Tránsito', 'Llegó'],
       entregados: ['Entregado'],
-      anulados: ['Devuelto', 'Cancelado', 'Reembolsado']
+      anulados: ['Devuelto', 'Cancelado', 'Reembolsado', 'Rechazado']
     }
-    
+
     const targetStates = tabStateMap[currentTab.value] || []
-    
-    // Si por alguna razón el tab no está en el mapeo de estados, pero coincide directamente con vp.estado, funcionará
+
     return allData.map(prod => {
       const realFilteredDates = prod.reservasPorFecha.map(dateGroup => {
         const filteredTuristas = dateGroup.turistas.filter(t => targetStates.includes(t.estado))
@@ -615,10 +701,8 @@ const reservasAgrupadas = computed(() => {
 })
 
 const reservasFiltradas = computed(() => {
-  return reservasAgrupadas.value.filter(p => p.paquete.nombre.toLowerCase().includes(searchQuery.value.toLowerCase()))
+  return reservasAgrupadas.value.filter(p => (p.paquete?.nombre || '').toLowerCase().includes(searchQuery.value.toLowerCase()))
 })
-
-// Role detection moved up
 
 // --- ETIQUETAS DINÁMICAS POR ROL ---
 const labels = computed(() => {
@@ -663,7 +747,7 @@ const labels = computed(() => {
 const availableMonths = computed(() => {
   const allData = [...reservasAgrupadasRaw.value, ...rechazadosAgrupadasRaw.value]
   const months = new Set()
-  
+
   allData.forEach(prod => {
     prod.reservasPorFecha.forEach(dg => {
       if (dg.fecha) {
@@ -672,7 +756,7 @@ const availableMonths = computed(() => {
       }
     })
   })
-  
+
   return Array.from(months)
     .sort((a,b) => b.localeCompare(a))
     .map(m => {
@@ -685,6 +769,7 @@ const availableMonths = computed(() => {
 
 const fetchGestionReservas = async () => {
   loading.value = true
+  error.value = null
   try {
     const { data } = await axios.get(labels.value.apiBase)
     paquetesRaw.value = data.paquetes
@@ -693,7 +778,7 @@ const fetchGestionReservas = async () => {
     cancelaciones.value = data.cancelaciones
   } catch (err) {
     console.error('Error:', err)
-    error.value = 'Fallo de conexión con el servidor.'
+    error.value = err.response?.data?.error || err.response?.data?.detail || 'Fallo de conexión con el servidor.'
   } finally {
     loading.value = false
   }
@@ -712,7 +797,7 @@ const backToLevel = (l) => {
 }
 const ejecutarDescarga = async () => {
   if (!exportFormat.value) {
-    alert('Por favor selecciona un formato de exportación.')
+    mostrarNotificacion('Por favor selecciona un formato de exportación.', 'warning')
     return
   }
 
@@ -724,27 +809,32 @@ const ejecutarDescarga = async () => {
       formato: exportFormat.value
     }, { responseType: 'blob' })
 
-    // Crear un blob con el contenido y el tipo MIME correcto
     const blob = new Blob([response.data], { type: response.headers['content-type'] })
     const link = document.createElement('a')
     link.href = URL.createObjectURL(blob)
-    
-    // Generar nombre de archivo amigable
+
     const tourName = selectedPackage.value.paquete.nombre.replace(/\s+/g, '_')
     const ext = exportFormat.value.toLowerCase() === 'xls' ? 'xlsx' : exportFormat.value.toLowerCase()
     const periodo = selectedMonth.value ? `Mes_${selectedMonth.value}` : `Dia_${selectedDate.value}`
     link.download = `${labels.value.manifestTitle.split(' ').join('_')}_${tourName}_${periodo}.${ext}`
-    
-    // Forzar descarga
+
     document.body.appendChild(link)
     link.click()
-    
-    // Limpieza
+
     document.body.removeChild(link)
     URL.revokeObjectURL(link.href)
   } catch (err) {
     console.error('Error en descarga:', err)
-    alert('No se pudo generar el archivo de exportación. Verifica la conexión con el servidor.')
+    let msg = 'No se pudo generar el archivo de exportación. Verifica la conexión con el servidor.'
+    if (err.response?.data instanceof Blob) {
+      try {
+        const parsed = JSON.parse(await err.response.data.text())
+        msg = parsed?.error || parsed?.detail || msg
+      } catch {}
+    } else {
+      msg = err.response?.data?.error || err.response?.data?.detail || msg
+    }
+    mostrarNotificacion(msg, 'error')
   }
 }
 
@@ -758,29 +848,33 @@ const confirmarAnulacion = async () => {
   cancelModal.isProcessing = true
   try {
     await axios.post(`${labels.value.apiBase}anular/`, { id_detalle: t.id_detalle })
-    cancelaciones.value.unshift({ 
-      id_reserva: t.id_transaccion, 
-      paquete_nombre: selectedPackage.value.paquete.nombre, 
-      fecha_salida: selectedDate.value, 
-      fecha_cancelacion: new Date().toISOString(), 
-      monto_reembolso: t.monto_total 
+    cancelaciones.value.unshift({
+      id_reserva: t.id_transaccion,
+      paquete_nombre: selectedPackage.value.paquete.nombre,
+      fecha_salida: selectedDate.value,
+      fecha_cancelacion: new Date().toISOString(),
+      estado: 'Rechazado',
+      cancelado_por: 'Agencia',
+      porcentaje_reembolso: 100,
+      monto_reembolso: t.monto_total
     })
-    
+
     if (selectedDateGroup.value) {
       selectedDateGroup.value.turistas = selectedDateGroup.value.turistas.filter(item => item.id_detalle !== t.id_detalle)
       selectedDateGroup.value.totalTuristas = selectedDateGroup.value.turistas.reduce((sum, item) => sum + item.cupos, 0)
-      if (selectedDateGroup.value.totalTuristas === 0) { 
+      if (selectedDateGroup.value.totalTuristas === 0) {
         backToLevel(2)
-        fetchGestionReservas() 
+        fetchGestionReservas()
       }
     }
     closeCancelModal()
-    
+    mostrarNotificacion('Reserva anulada.', 'exito')
+
     await fetchGestionReservas()
     currentTab.value = 'reservados'
     backToLevel(1)
   } catch (err) {
-    alert('Error en el procedimiento de anulación.')
+    mostrarNotificacion(err.response?.data?.error || err.response?.data?.detail || 'Error en el procedimiento de anulación.', 'error')
   } finally {
     cancelModal.isProcessing = false
   }
@@ -792,18 +886,19 @@ const closeCancelSalidaModal = () => { cancelSalidaModal.isOpen = false }
 const confirmarAnularSalida = async () => {
   cancelSalidaModal.isProcessing = true
   try {
-    await axios.post(`${labels.value.apiBase}anular-salida/`, { 
+    await axios.post(`${labels.value.apiBase}anular-salida/`, {
       paquete_id: selectedPackage.value.paquete.id,
       fecha: selectedDate.value
     })
-    
+
     await fetchGestionReservas()
     currentTab.value = 'reservados'
     backToLevel(1)
     closeCancelSalidaModal()
+    mostrarNotificacion('Salida rechazada.', 'exito')
   } catch (err) {
     console.error(err)
-    alert('Fallo en la anulación masiva de la salida.')
+    mostrarNotificacion(err.response?.data?.error || err.response?.data?.detail || 'Fallo en la anulación masiva de la salida.', 'error')
   } finally {
     cancelSalidaModal.isProcessing = false
   }
@@ -812,27 +907,40 @@ const confirmarAnularSalida = async () => {
 // --- GESTIÓN DE ESTADOS DE PEDIDO (PROVEEDOR) ---
 const actualizarEstadoPedido = async (turista, nuevoEstado) => {
   try {
-    const isConfirmed = confirm(`¿Cambiar el estado de este pedido a "${nuevoEstado}"?`)
+    const isConfirmed = window.confirm(`¿Cambiar el estado de este pedido a "${nuevoEstado}"?`)
     if (!isConfirmed) return
 
     await axios.post(`${labels.value.apiBase}actualizar-estado/`, {
       id_detalle: turista.id_detalle,
       estado: nuevoEstado
     })
-    
-    // Actualización silenciosa/rápida o recarga total
+
+    mostrarNotificacion('Estado actualizado.', 'exito')
     await fetchGestionReservas()
-    
-    // Si ya no pertenece al tab actual, regresamos un nivel si la fecha quedó vacía
+
     if (selectedDateGroup.value) {
-        const itemPertenecia = selectedDateGroup.value.turistas.find(t => t.id_detalle === turista.id_detalle)
-        if (itemPertenecia) {
-            itemPertenecia.estado = nuevoEstado
-        }
+      const itemPertenecia = selectedDateGroup.value.turistas.find(t => t.id_detalle === turista.id_detalle)
+      if (itemPertenecia) {
+        itemPertenecia.estado = nuevoEstado
+      }
     }
   } catch (err) {
     console.error(err)
-    alert('Error al actualizar el estado del pedido.')
+    mostrarNotificacion(err.response?.data?.error || err.response?.data?.detail || 'Error al actualizar el estado del pedido.', 'error')
+  }
+}
+
+const rechazarPedidoProveedor = async (turista) => {
+  try {
+    const isConfirmed = window.confirm('¿Rechazar este pedido y devolver el stock automáticamente?')
+    if (!isConfirmed) return
+
+    await axios.post(`${labels.value.apiBase}anular/`, { id_detalle: turista.id_detalle })
+    mostrarNotificacion('Pedido rechazado y stock restaurado.', 'exito')
+    await fetchGestionReservas()
+  } catch (err) {
+    console.error(err)
+    mostrarNotificacion(err.response?.data?.error || err.response?.data?.detail || 'Error al rechazar el pedido.', 'error')
   }
 }
 
