@@ -28,7 +28,7 @@ Este runbook consolida los procedimientos obligatorios de despliegue, operación
 
 El contenedor `frontend` (`nginx.conf`, puerto `80` interno, usuario no-root `nginx`) y `backend` (`gunicorn` puerto `8000`) se conectan a la red externa `proxy-network`. El proxy inverso perimetral (Nginx / Traefik / Caddy del host) debe:
 
-1. Terminar TLS (HTTPS con certificados válidos) para `amazoniaviva.adsoproject.dev` (frontend) y `api.adsoproject.dev` (backend) y redirigir HTTP (`:80`) a HTTPS (`301`).
+1. Terminar TLS (HTTPS con certificados válidos) para `amazoniaviva.adsoproject.dev` (frontend) y `apiamazonia.workingdevs.tech` (backend) y redirigir HTTP (`:80`) a HTTPS (`301`).
 2. **Sobrescribir** cabeceras de reenvío para evitar suplantación desde Internet:
    - `proxy_set_header Host $host;`
    - `proxy_set_header X-Forwarded-Proto $scheme;` (`https`)
@@ -38,11 +38,11 @@ El contenedor `frontend` (`nginx.conf`, puerto `80` interno, usuario no-root `ng
 4. Verificar desde fuera del VPS:
    ```bash
    curl -I https://amazoniaviva.adsoproject.dev/
-   curl -I https://api.adsoproject.dev/api/config/legal/
+   curl -I https://apiamazonia.workingdevs.tech/api/config/legal/
    # Confirmar Strict-Transport-Security, X-Content-Type-Options: nosniff, X-Frame-Options: DENY y Content-Security-Policy
    ```
 5. **Dominios personalizados / staging (`VITE_API_URL`) y registro Docker**:
-   - `frontend_project/nginx.conf` restringe `connect-src` de la CSP a `https://api.adsoproject.dev` para producción. Si un ambiente de staging o dominio personalizado sobrescribe `VITE_API_URL` (mediante `vars.VITE_API_URL` en GitHub Actions o `--build-arg VITE_API_URL`), se debe actualizar también `connect-src` en `frontend_project/nginx.conf` junto con `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS` y `CSRF_TRUSTED_ORIGINS` en `.env`.
+   - `frontend_project/nginx.conf` restringe `connect-src` de la CSP a `https://apiamazonia.workingdevs.tech` para producción. Si un ambiente de staging o dominio personalizado sobrescribe `VITE_API_URL` (mediante `vars.VITE_API_URL` en GitHub Actions o `--build-arg VITE_API_URL`), se debe actualizar también `connect-src` en `frontend_project/nginx.conf` junto con `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS` y `CSRF_TRUSTED_ORIGINS` en `.env`.
    - En `.github/workflows/deploy.yml`, `secrets.DOCKER_USERNAME` debe coincidir con el namespace `patrick190` definido en `docker-compose.yml` (`patrick190/amazoniaviva_backend` y `patrick190/amazoniaviva_frontend`).
 
 ---

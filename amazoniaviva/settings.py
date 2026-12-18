@@ -92,7 +92,7 @@ def _split_csv_env(var_name: str, default: str = '', *, strip_trailing_slash: bo
     return items
 
 
-ALLOWED_HOSTS = _split_csv_env('ALLOWED_HOSTS', default='localhost,127.0.0.1,api.adsoproject.dev')
+ALLOWED_HOSTS = _split_csv_env('ALLOWED_HOSTS', default='localhost,127.0.0.1,apiamazonia.workingdevs.tech')
 
 # Configuración de paginación del catálogo
 CATALOGO_PAGE_SIZE = 20
@@ -170,9 +170,9 @@ _default_cors = (
 _default_csrf = (
     'http://localhost,http://127.0.0.1,http://localhost:5173,http://127.0.0.1:5173,'
     'http://localhost:4173,http://127.0.0.1:4173,http://localhost:8000,'
-    'https://api.adsoproject.dev,https://amazoniaviva.adsoproject.dev'
+    'https://apiamazonia.workingdevs.tech,https://amazoniaviva.adsoproject.dev'
     if DEBUG
-    else 'https://api.adsoproject.dev,https://amazoniaviva.adsoproject.dev'
+    else 'https://apiamazonia.workingdevs.tech,https://amazoniaviva.adsoproject.dev'
 )
 
 CORS_ALLOWED_ORIGINS = _split_csv_env(
