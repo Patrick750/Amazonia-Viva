@@ -1,7 +1,7 @@
 import axios from 'axios';
 
 const runtimeApiUrl = typeof window !== 'undefined' ? window.__APP_CONFIG__?.VITE_API_URL : '';
-const baseURL = runtimeApiUrl || import.meta.env.VITE_API_URL || 'https://apiamazoniaviva.workingdevs.tech/';
+const baseURL = runtimeApiUrl || import.meta.env.VITE_API_URL || 'https://apiamazonia.workingdevs.tech/';
 const clienteAxios = axios.create({ baseURL });
 const tokenClient = axios.create({ baseURL });
 let renovacion = null;
