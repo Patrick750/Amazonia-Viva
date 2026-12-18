@@ -24,8 +24,8 @@ if [ -n "$API_URL" ]; then
     ESCAPED_API_URL=$(printf '%s' "$API_URL" | sed 's/\\/\\\\/g; s/"/\\"/g')
     printf 'window.__APP_CONFIG__ = {"VITE_API_URL":"%s"};\n' "$ESCAPED_API_URL" > "$CONFIG_JS"
 
-    if [ -n "$API_ORIGIN" ] && [ "$API_ORIGIN" != "https://api.adsoproject.dev" ]; then
-        sed "s|https://api\.adsoproject\.dev|${API_ORIGIN}|g" "$TEMPLATE_CONF" > "$TARGET_CONF"
+    if [ -n "$API_ORIGIN" ] && [ "$API_ORIGIN" != "https://apiamazoniaviva.workingdevs.tech" ]; then
+        sed "s|https://apiamazoniaviva\.workingdevs\.tech|${API_ORIGIN}|g" "$TEMPLATE_CONF" > "$TARGET_CONF"
     else
         cp "$TEMPLATE_CONF" "$TARGET_CONF"
     fi

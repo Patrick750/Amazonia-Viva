@@ -5,7 +5,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 
-ARG VITE_API_URL=https://apiamazonia.workingdevs.tech/
+ARG VITE_API_URL=https://apiamazoniaviva.workingdevs.tech/
 ARG VITE_CORPORATE_LEGAL_NAME="Amazonia Viva"
 ARG VITE_CORPORATE_NIT=""
 ARG VITE_CORPORATE_RNT=""

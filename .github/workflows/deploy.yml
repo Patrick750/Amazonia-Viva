@@ -135,7 +135,7 @@ jobs:
         push: true
         file: ./frontend_project/Dockerfile
         build-args: |
-          VITE_API_URL=${{ vars.VITE_API_URL || 'https://apiamazonia.workingdevs.tech/' }}
+          VITE_API_URL=${{ vars.VITE_API_URL || 'https://apiamazoniaviva.workingdevs.tech/' }}
           VITE_CORPORATE_LEGAL_NAME=${{ vars.VITE_CORPORATE_LEGAL_NAME || 'Amazonia Viva' }}
           VITE_CORPORATE_NIT=${{ vars.VITE_CORPORATE_NIT || '' }}
           VITE_CORPORATE_RNT=${{ vars.VITE_CORPORATE_RNT || '' }}

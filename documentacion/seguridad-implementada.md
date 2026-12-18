@@ -111,12 +111,12 @@ El procedimiento detallado de rotación externa y purga segura con `git-filter-r
 
 ## CORS de producción
 
-El frontend se publica en `https://amazoniaviva.adsoproject.dev` y consume el backend `https://apiamazonia.workingdevs.tech`. La configuración CORS y CSRF del backend (`CORS_ALLOWED_ORIGINS`, `CORS_ALLOWED_ORIGIN_REGEXES`, `CORS_ALLOW_ALL_ORIGINS`, `CORS_ALLOW_CREDENTIALS`, `CSRF_TRUSTED_ORIGINS` y `ALLOWED_HOSTS`) se lee desde `.env` (normalizando barras `/` finales en los orígenes). Cuando `DEBUG=false`, los valores por defecto solo incluyen orígenes HTTPS de producción (sin `localhost`). Tras actualizar `.env` en el VPS, recrear el servicio con `docker compose up -d --no-build --force-recreate --no-deps backend` (un `restart` no recarga `env_file`).
+El frontend se publica en `https://amazoniaviva.adsoproject.dev` y consume el backend `https://apiamazoniaviva.workingdevs.tech`. La configuración CORS y CSRF del backend (`CORS_ALLOWED_ORIGINS`, `CORS_ALLOWED_ORIGIN_REGEXES`, `CORS_ALLOW_ALL_ORIGINS`, `CORS_ALLOW_CREDENTIALS`, `CSRF_TRUSTED_ORIGINS` y `ALLOWED_HOSTS`) se lee desde `.env` (normalizando barras `/` finales en los orígenes). Cuando `DEBUG=false`, los valores por defecto solo incluyen orígenes HTTPS de producción (sin `localhost`). Tras actualizar `.env` en el VPS, recrear el servicio con `docker compose up -d --no-build --force-recreate --no-deps backend` (un `restart` no recarga `env_file`).
 
 Verificar preflight:
 
 ```bash
-curl -i -X OPTIONS https://apiamazonia.workingdevs.tech/api/login/ \
+curl -i -X OPTIONS https://apiamazoniaviva.workingdevs.tech/api/login/ \
   -H 'Origin: https://amazoniaviva.adsoproject.dev' \
   -H 'Access-Control-Request-Method: POST' \
   -H 'Access-Control-Request-Headers: content-type,authorization'

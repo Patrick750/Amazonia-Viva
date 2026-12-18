@@ -4163,7 +4163,7 @@ class EndpointValidationAndCarryForwardTests(TestCase):
     SECURE_HSTS_INCLUDE_SUBDOMAINS=True,
     SECURE_HSTS_PRELOAD=True,
     SECRET_KEY='test-deploy-secret-key-with-distinct-chars-0123456789-abcdef',
-    ALLOWED_HOSTS=['testserver', 'apiamazonia.workingdevs.tech'],
+    ALLOWED_HOSTS=['testserver', 'apiamazoniaviva.workingdevs.tech'],
 )
 class DeploySecuritySettingsTests(TestCase):
     def test_deploy_security_checks_and_ssl_redirect(self):
